@@ -80,6 +80,20 @@ async function main() {
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json');
       const goodCreds = (id, sec) => id === 'CID' && sec === 'CSECRET';
+      if (url.pathname === '/api/v1/send-sms' && req.method === 'POST' && softMock.redirect) {
+        res.statusCode = 301;
+        res.setHeader('Location', '/api/v1/send-sms/');
+        return res.end();
+      }
+      if (url.pathname === '/api/v1/send-sms/' && req.method === 'POST') {
+        const b = JSON.parse(body || '{}');
+        softSent.push({ ...b, viaRedirect: true });
+        return res.end(JSON.stringify({ status: 200, code: 1000, message: 'ok', data: { successful: 1, failed: 0, details: [{ mobile: b.numbers, status: 'SENT', message_id: 'MSG_R' }] } }));
+      }
+      if (url.pathname === '/api/v1/send-sms' && req.method === 'POST' && softMock.dropBody) {
+        res.statusCode = 401;
+        return res.end(JSON.stringify({ status: 401, code: 1001, error: 'AUTH_FAILED', message: 'Credentials required. Please provide Client Secret (or api_key) and optional Client ID.' }));
+      }
       if (url.pathname === '/api/v1/send-sms' && req.method === 'POST' && softMock.postBroken) {
         res.statusCode = 404;
         res.setHeader('Content-Type', 'text/html');
@@ -478,6 +492,19 @@ async function main() {
   const g = softSent[softSent.length - 1];
   ok(viaGet.ok && g.viaGet && g.numbers === '8801810000040' && g.contents === 'বাংলা টেস্ট & Hello', 'POST-এ 404 এলে GET পদ্ধতিতে পাঠিয়েছে, বাংলা লেখাও ঠিক গেছে');
   softMock.postBroken = false;
+  // POST redirect হলে Secret সহ আবার POST করে
+  softMock.redirect = true;
+  const viaRedirect = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000043', 'x');
+  softMock.redirect = false;
+  const rr = softSent[softSent.length - 1];
+  ok(viaRedirect.ok && rr.viaRedirect && rr.clientSecret === 'CSECRET' && rr.api_key === 'CSECRET', 'সার্ভার redirect করলেও Secret হারায় না — নতুন ঠিকানায় আবার POST করে');
+  // "Credentials required" এলে GET পদ্ধতিতে আবার
+  softMock.dropBody = true;
+  softMock.postBroken = true; // GET গ্রহণ করে এমন নকল সার্ভার
+  const viaDrop = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000044', 'x');
+  softMock.dropBody = false;
+  softMock.postBroken = false;
+  ok(viaDrop.ok && softSent[softSent.length - 1].viaGet, '"Credentials required" এলে লিংকের ভেতরে Secret দিয়ে (GET) আবার পাঠায়');
   // ড্যাশবোর্ডের API ঠিকানা .env-এর চেয়ে আগে
   const softBase = process.env.SOFTCENTS_API_URL;
   db.prepare('UPDATE sites SET sms_api_url = ? WHERE id = ?').run('http://127.0.0.1:1/api/v1', siteId);

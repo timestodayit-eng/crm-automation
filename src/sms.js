@@ -86,21 +86,43 @@ const softcents = {
       numbers: '88' + localNumber(number),
       contents: message,
     };
-    let res = await fetch(`${this.baseUrl(site)}/send-sms`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(params),
-      signal: AbortSignal.timeout(30000),
-    });
-    // POST-এর ঠিকানা না পেলে (404/405) ওদের ডকুমেন্টের "Direct GET URL" পদ্ধতিতে একবার চেষ্টা
-    if (res.status === 404 || res.status === 405) {
+    // ডকুমেন্টের বিকল্প নামগুলোও (api_key, account_id) সাথে পাঠানো হয়, যাতে যেকোনোটা ধরলেই চলে
+    const withAliases = { ...params, account_id: params.clientId, api_key: params.clientSecret };
+    const url = `${this.baseUrl(site)}/send-sms`;
+    const steps = [];
+    const postTo = (u) =>
+      fetch(u, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(withAliases),
+        redirect: 'manual', // redirect নিজে সামলানো হয় — নইলে fetch POST-কে GET বানিয়ে ভেতরের তথ্য (Secret) ফেলে দেয়
+        signal: AbortSignal.timeout(30000),
+      });
+    let res = await postTo(url);
+    steps.push(`POST ${res.status}`);
+    if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.get('location')) {
+      const next = new URL(res.headers.get('location'), url).toString();
       await res.text().catch(() => {});
-      res = await fetch(`${this.baseUrl(site)}/send-sms?${new URLSearchParams(params)}`, {
+      res = await postTo(next);
+      steps.push(`redirect → POST ${res.status}`);
+    }
+    // POST কাজ না করলে (ঠিকানা নেই, বা Secret পৌঁছায়নি) ওদের ডকুমেন্টের "Direct GET URL" পদ্ধতিতে একবার
+    let peek = null;
+    if (res.status === 401) {
+      peek = await readJson(res);
+    }
+    const credentialsLost = peek && /required|missing|provide/i.test(String((peek.body && peek.body.message) || peek.text));
+    if (res.status === 404 || res.status === 405 || [301, 302, 303, 307, 308].includes(res.status) || credentialsLost) {
+      if (!peek) await res.text().catch(() => {});
+      res = await fetch(`${url}?${new URLSearchParams(withAliases)}`, {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(30000),
       });
+      steps.push(`GET ${res.status}`);
+      peek = null;
     }
-    const { text, body } = await readJson(res);
+    const { text, body } = peek || (await readJson(res));
+    this.lastSteps = steps.join(', ');
     const raw = text.slice(0, 500);
     // নতুন ডকুমেন্টে কোড আসে "code" নামে, আগে আসত "response_code" নামে — দুটোই পড়া হয়
     const code = body ? Number(body.code ?? body.response_code) : NaN;
@@ -114,7 +136,7 @@ const softcents = {
     const fieldErrors = body && body.errors && typeof body.errors === 'object' ? Object.values(body.errors).flat().join(' ') : '';
     const theirs = (body && [body.message, fieldErrors].filter(Boolean).join(' — ')) || (body && (body.error_code || body.error)) || httpFallback(res, text);
     const ours = SOFTCENTS_ERRORS[code];
-    const error = `Softcents: ${ours ? `${ours} (${theirs})` : theirs}${Number.isFinite(code) ? ` [কোড ${code}]` : ''}`;
+    const error = `Softcents: ${ours ? `${ours} (${theirs})` : theirs}${Number.isFinite(code) ? ` [কোড ${code}]` : ''} · পাঠানো: ${steps.join(', ')}`;
     const retry = SOFTCENTS_RETRY.has(code) || (!Number.isFinite(code) && res.status >= 500);
     const fatal =
       SOFTCENTS_FATAL.has(code) ||
@@ -126,7 +148,7 @@ const softcents = {
     return { ok: false, error, raw, fatal, retry };
   },
   async balance(site) {
-    const qs = new URLSearchParams({ clientId: site.sms_client_id, clientSecret: site.sms_client_secret });
+    const qs = new URLSearchParams({ clientId: site.sms_client_id, clientSecret: site.sms_client_secret, account_id: site.sms_client_id, api_key: site.sms_client_secret });
     const res = await fetch(`${this.baseUrl(site)}/check-balance?${qs}`, {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(30000),

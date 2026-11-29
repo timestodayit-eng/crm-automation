@@ -29,5 +29,6 @@ const sms = require('../src/sms');
   console.log(bal.ok ? `ব্যালেন্স: ${bal.text}` : `ব্যালেন্স দেখা যায়নি: ${bal.error}`);
   const r = await sms.send(site, number, `Test SMS from ${site.name}`);
   console.log(r.ok ? '\n✓ SMS পাঠানো হয়েছে' : `\n✗ ব্যর্থ: ${r.error}`);
+  if (p.lastSteps) console.log(`যেভাবে পাঠানো হলো: ${p.lastSteps}`);
   console.log(`কোম্পানির উত্তর: ${r.raw || '(খালি)'}`);
 })();
