@@ -8,6 +8,7 @@ const dbm = require('./db');
 const engine = require('./engine');
 const mconnex = require('./mconnex');
 const sms = require('./sms');
+const voice = require('./voice');
 const time = require('./time');
 const { esc, layout, siteTabs, statusPill, settingField } = require('./views');
 
@@ -96,6 +97,10 @@ function createApp() {
       activeAgents: one('SELECT COUNT(*) c FROM agents WHERE site_id = ? AND active = 1'),
       totalAgents: one('SELECT COUNT(*) c FROM agents WHERE site_id = ?'),
       callers: one('SELECT COUNT(*) c FROM callers WHERE site_id = ?'),
+      voiceToday: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND status = 'called' AND sent_at >= ?", today()),
+      voiceDryToday: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND status = 'dry_run' AND sent_at >= ?", today()),
+      voiceQueued: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND status = 'queued'"),
+      voiceAnsweredToday: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND call_status = 'completed' AND sent_at >= ?", today()),
     };
   }
   function pollingNote(siteId) {
@@ -120,7 +125,7 @@ function createApp() {
         const st = siteStats(s.id);
         const err = String(s.last_poll_status || '').startsWith('ত্রুটি');
         return `<div class="card site-card"><h2><a href="/sites/${s.id}">${esc(s.name)}</a>
-${s.enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}${s.dry_run ? '<span class="pill blue">টেস্ট মোড</span>' : ''}</h2>
+${s.enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}${s.dry_run ? '<span class="pill blue">টেস্ট মোড</span>' : ''}${s.voice_enabled ? '<span class="pill amber">ভয়েস কল</span>' : ''}</h2>
 <div class="grid" style="grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px">
 <div><b>${st.missedToday}</b><br><small class="muted">আজ মিসড কল</small></div>
 <div><b>${s.dry_run ? st.dryToday : st.sentToday}</b><br><small class="muted">${s.dry_run ? 'আজ টেস্ট SMS' : 'আজ SMS গেছে'}</small></div>
@@ -152,18 +157,23 @@ ${engine.pollStatus(s.id).running ? '<div class="help" style="color:var(--amber)
     if (!s.mconnex_login || !s.mconnex_password) missing.push('mConnex লগইন');
     const smsMissing = sms.missingConfig(s);
     if (smsMissing) missing.push(smsMissing);
+    const voiceMissing = s.voice_enabled ? voice.missingConfig(s) : null;
+    if (voiceMissing) missing.push(voiceMissing);
     if (!st.activeAgents) missing.push('অন্তত একজন সক্রিয় এজেন্ট');
     if (!s.hotlines) missing.push('হটলাইন নাম্বার (না দিলে সব নাম্বারের মিসড কল ধরবে)');
     const body = `${siteTabs(s, '')}
 ${missing.length ? `<div class="warn">বাকি আছে: ${missing.map(esc).join(', ')}</div>` : ''}
-${s.dry_run && s.enabled ? '<div class="warn">টেস্ট মোড চালু — SMS আসলে যাচ্ছে না, শুধু লগে দেখাচ্ছে কাকে কী যেত। সব ঠিক দেখলে সেটিংস থেকে টেস্ট মোড বন্ধ করুন।</div>' : ''}
+${s.dry_run && s.enabled ? `<div class="warn">টেস্ট মোড চালু — SMS${s.voice_enabled ? ' বা ভয়েস কল' : ''} আসলে যাচ্ছে না, শুধু লগে দেখাচ্ছে কাকে কী যেত। সব ঠিক দেখলে সেটিংস থেকে টেস্ট মোড বন্ধ করুন।</div>` : ''}
 <div class="grid" style="margin-bottom:18px">
 <div class="stat"><b>${st.missedToday}</b><small>আজ মিসড কল</small></div>
 <div class="stat"><b>${st.sentToday}</b><small>আজ SMS গেছে</small></div>
 <div class="stat"><b>${st.dryToday}</b><small>আজ টেস্ট SMS</small></div>
 <div class="stat"><b>${st.queued}</b><small>লাইনে আছে</small></div>
 <div class="stat"><b>${st.failedToday}</b><small>আজ ব্যর্থ</small></div>
-<div class="stat"><b>${st.callers}</b><small>মোট কলার</small></div></div>
+<div class="stat"><b>${st.callers}</b><small>মোট কলার</small></div>
+${s.voice_enabled ? `<div class="stat"><b>${s.dry_run ? st.voiceDryToday : st.voiceToday}</b><small>${s.dry_run ? 'আজ টেস্ট ভয়েস কল' : 'আজ ভয়েস কল গেছে'}</small></div>
+<div class="stat"><b>${st.voiceAnsweredToday}</b><small>আজ ভয়েস কল ধরেছে</small></div>
+<div class="stat"><b>${st.voiceQueued}</b><small>ভয়েস কল লাইনে</small></div>` : ''}</div>
 <div class="card"><h2>অবস্থা</h2>${pollingNote(s.id)}<p>শেষ চেক: <b>${esc(s.last_poll_at || 'এখনো হয়নি')}</b><br><span class="muted">${esc(s.last_poll_status || '')}</span>
 ${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক: ${esc(s.next_poll_at.slice(11, 16))}-এর পরে${s.next_sweep_at ? ` · পরের নিরাপত্তা চেক: ${esc(s.next_sweep_at.slice(11, 16))}-এর পরে` : ''}</span>` : ''}</p>
 <div class="row"><form method="post" action="/sites/${s.id}/poll"><button class="btn">এখনই কল চেক করুন</button></form>
@@ -171,6 +181,11 @@ ${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক:
 <div class="card"><h2>টেস্ট SMS পাঠান</h2><p class="help">SMS কোম্পানি: <b>${esc(sms.providerOf(s).label)}</b> · API: <code>${esc(sms.providerOf(s).sendUrl(s))}</code>। এটা টেস্ট মোড চালু থাকলেও আসল SMS পাঠায় — নিজের নাম্বার দিয়ে দেখুন লেখাটা কেমন যায়।</p>
 <div class="row"><form method="post" action="/sites/${s.id}/test-sms" class="row"><input type="text" name="number" placeholder="01XXXXXXXXX" style="max-width:220px" required><button class="btn ghost">পাঠান</button></form>
 <form method="post" action="/sites/${s.id}/sms-balance"><button class="btn ghost">SMS ব্যালেন্স দেখুন</button></form></div></div>
+<div class="card"><h2>ভয়েস কল ${s.voice_enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}</h2>
+<p class="help">API: <code>${esc(voice.baseUrl(s))}/calls</code> · Caller ID: <b>${esc(s.voice_caller_id || '—')}</b> · অডিও ID: <b>${esc(s.voice_audio_id || '—')}</b>। টেস্ট কল টেস্ট মোড চালু থাকলেও আসল কল করে।${s.voice_enabled ? '' : ' চালু করতে সেটিংস → ভয়েস কল।'}</p>
+<div class="row"><form method="post" action="/sites/${s.id}/test-voice" class="row"><input type="text" name="number" placeholder="01XXXXXXXXX" style="max-width:220px" required><button class="btn ghost">টেস্ট কল করুন</button></form>
+<form method="post" action="/sites/${s.id}/voice-balance"><button class="btn ghost">ভয়েস ব্যালেন্স</button></form>
+<form method="post" action="/sites/${s.id}/voice-lists"><button class="btn ghost">Caller ID ও অডিও তালিকা</button></form></div></div>
 <div class="card"><h2>সাম্প্রতিক SMS</h2>${smsTable(recent)}<p><a href="/sites/${s.id}/sms">সব দেখুন →</a></p></div>`;
     render(req, res, s.name, body);
   });
@@ -211,6 +226,31 @@ ${actions ? `<td>${r.status === 'failed' ? `<form method="post" action="/sites/$
     } catch (e) {
       flash(req, 'err', e.message);
     }
+    back(req, res);
+  });
+
+  app.post('/sites/:id/voice-balance', loadSite, async (req, res) => {
+    const r = await voice.balance(req.site);
+    flash(req, r.ok ? 'ok' : 'err', r.ok ? `ভয়েস ব্যালেন্স: ${r.text}` : `ভয়েস ব্যালেন্স দেখা যায়নি: ${r.error}`);
+    back(req, res);
+  });
+
+  app.post('/sites/:id/voice-lists', loadSite, async (req, res) => {
+    const r = await voice.lists(req.site);
+    if (!r.ok) flash(req, 'err', `তালিকা আনা যায়নি: ${r.error}`);
+    else
+      flash(req, 'ok', `Caller ID — ${r.callers.join(' · ') || 'কোনোটা নেই'}  |  অডিও ID — ${r.audios.join(' · ') || 'কোনোটা নেই'}। সেটিংস → ভয়েস কল-এ এই সংখ্যাগুলো বসান।`);
+    back(req, res);
+  });
+
+  app.post('/sites/:id/test-voice', loadSite, async (req, res) => {
+    const number = sms.localNumber(req.body.number);
+    if (!sms.isMobile(number)) {
+      flash(req, 'err', 'সঠিক মোবাইল নাম্বার দিন (01XXXXXXXXX)');
+      return back(req, res);
+    }
+    const r = await voice.call(req.site, number);
+    flash(req, r.ok ? 'ok' : 'err', r.ok ? `টেস্ট ভয়েস কল পাঠানো হয়েছে ${number}-এ${r.callId != null ? ` (কল ID ${r.callId})` : ''}` : `টেস্ট ভয়েস কল ব্যর্থ: ${r.error}`);
     back(req, res);
   });
 
@@ -428,6 +468,75 @@ ${c.agent_id && !c.agent_active ? '<div class="help" style="color:var(--amber)">
     back(req, res, '/callers');
   });
 
+  // ---------- ভয়েস কল লগ ----------
+  const VOICE_STATUS = {
+    queued: ['লাইনে আছে', 'amber'],
+    called: ['কল গেছে', 'green'],
+    dry_run: ['টেস্ট (কল যায়নি)', 'blue'],
+    failed: ['ব্যর্থ', 'red'],
+    skipped: ['বাদ', 'gray'],
+  };
+  const voicePill = (st) => {
+    const [l, c] = VOICE_STATUS[st] || [st, 'gray'];
+    return `<span class="pill ${c}">${esc(l)}</span>`;
+  };
+  const callPill = (cs) => {
+    if (!cs) return '—';
+    const color = cs === 'completed' ? 'green' : ['no_answer', 'busy', 'failed'].includes(cs) ? 'red' : 'amber';
+    return `<span class="pill ${color}">${esc(voice.CALL_STATUS[cs] || cs)}</span>`;
+  };
+  app.get('/sites/:id/voice', loadSite, (req, res) => {
+    const s = req.site;
+    const status = Object.keys(VOICE_STATUS).includes(req.query.status) ? req.query.status : '';
+    const rows = db
+      .prepare(`SELECT * FROM voice_log WHERE site_id = ? ${status ? 'AND status = ?' : ''} ORDER BY id DESC LIMIT 300`)
+      .all(...(status ? [s.id, status] : [s.id]));
+    const f = [['', 'সব'], ['queued', 'লাইনে'], ['called', 'কল গেছে'], ['dry_run', 'টেস্ট'], ['failed', 'ব্যর্থ'], ['skipped', 'বাদ']];
+    const table = rows.length
+      ? `<div class="scroll"><table><tr><th>কলার</th><th>অবস্থা</th><th>ফলাফল</th><th>মিসড কল</th><th>কল/সিদ্ধান্ত</th><th>কারণ</th><th></th></tr>${rows
+          .map(
+            (r) => `<tr><td class="nowrap">${esc(r.caller)}</td><td>${voicePill(r.status)}</td>
+<td>${callPill(r.call_status)}${r.duration ? `<div class="help">${r.duration} সেকেন্ড</div>` : ''}</td>
+<td class="nowrap">${esc(r.missed_at || '—')}${r.status === 'queued' ? `<br><span class="muted">যাবে ${esc(r.due_at)} এর পরে</span>` : ''}</td>
+<td class="nowrap">${esc(r.sent_at || '—')}</td><td><div class="msg">${esc(r.reason || '')}</div></td>
+<td>${r.status === 'failed' ? `<form method="post" action="/sites/${s.id}/voice/${r.id}/retry"><button class="btn small ghost">আবার চেষ্টা</button></form>` : r.status === 'queued' ? `<form method="post" action="/sites/${s.id}/voice/${r.id}/cancel"><button class="btn small ghost">বাতিল</button></form>` : ''}</td></tr>`
+          )
+          .join('')}</table></div>`
+      : '<p class="muted">এখনো কিছু নেই।</p>';
+    render(
+      req,
+      res,
+      'ভয়েস কল',
+      `${siteTabs(s, '/voice')}
+${s.voice_enabled ? '' : '<div class="warn">অটোমেটিক ভয়েস কল এখন বন্ধ — চালু করতে সেটিংস → ভয়েস কল।</div>'}
+<div class="card"><div class="row" style="justify-content:space-between"><div class="row">${f
+        .map(([k, l]) => `<a class="btn small ${status === k ? '' : 'ghost'}" href="/sites/${s.id}/voice${k ? `?status=${k}` : ''}">${l}</a>`)
+        .join('')}</div>
+<div class="row"><form method="post" action="/sites/${s.id}/voice-sync"><button class="btn small ghost">ফলাফল হালনাগাদ করুন</button></form>
+<form method="post" action="/sites/${s.id}/voice/retry-failed"><button class="btn small ghost">সব ব্যর্থ কল আবার চেষ্টা</button></form></div></div></div>
+<div class="card">${table}<p class="help">"ফলাফল" (ধরেছে/ধরেনি) Softcents-এর কল হিস্ট্রি থেকে প্রতি ৫ মিনিটে নিজে হালনাগাদ হয়। সর্বশেষ ৩০০টি দেখানো হচ্ছে।</p></div>`
+    );
+  });
+  app.post('/sites/:id/voice-sync', loadSite, async (req, res) => {
+    const r = await engine.syncVoiceStatuses(req.site.id, { force: true });
+    flash(req, r.error ? 'err' : 'ok', r.error ? `ফলাফল আনা যায়নি: ${r.error}` : `${r.updated}টি কলের ফলাফল হালনাগাদ হয়েছে`);
+    back(req, res, '/voice');
+  });
+  app.post('/sites/:id/voice/:vid/retry', loadSite, (req, res) => {
+    db.prepare("UPDATE voice_log SET status = 'queued', reason = NULL, due_at = ? WHERE id = ? AND site_id = ? AND status = 'failed'").run(time.now(), Number(req.params.vid), req.site.id);
+    flash(req, 'ok', 'আবার লাইনে রাখা হয়েছে');
+    back(req, res, '/voice');
+  });
+  app.post('/sites/:id/voice/:vid/cancel', loadSite, (req, res) => {
+    db.prepare("UPDATE voice_log SET status = 'skipped', reason = 'হাতে বাতিল করা হয়েছে', sent_at = ? WHERE id = ? AND site_id = ? AND status = 'queued'").run(time.now(), Number(req.params.vid), req.site.id);
+    back(req, res, '/voice');
+  });
+  app.post('/sites/:id/voice/retry-failed', loadSite, (req, res) => {
+    const r = db.prepare("UPDATE voice_log SET status = 'queued', reason = NULL, due_at = ? WHERE site_id = ? AND status = 'failed'").run(time.now(), req.site.id);
+    flash(req, 'ok', `${r.changes}টি ভয়েস কল আবার লাইনে রাখা হয়েছে`);
+    back(req, res, '/voice');
+  });
+
   // ---------- SMS লগ ----------
   app.get('/sites/:id/sms', loadSite, (req, res) => {
     const s = req.site;
@@ -486,6 +595,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
       ['SMS কোম্পানি', ['sms_provider', 'sms_api_url', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
       ['SMS-এর লেখা', ['sms_template']],
+      ['ভয়েস কল', ['voice_enabled', 'voice_api_url', 'voice_api_token', 'voice_caller_id', 'voice_audio_id', 'voice_delay_minutes', 'voice_cooldown_days', 'voice_max_per_run']],
     ];
     const byKey = Object.fromEntries(dbm.SITE_SETTINGS.map((x) => [x.key, x]));
     const body = `${siteTabs(s, '/settings')}<form method="post" action="/sites/${s.id}/settings">

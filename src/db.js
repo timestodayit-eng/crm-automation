@@ -30,6 +30,14 @@ const SITE_SETTINGS = [
   { key: 'quiet_end', label: 'SMS বন্ধ থাকার শেষ', type: 'time', def: '08:00', help: 'শুরু আর শেষ একই দিলে সারাদিন SMS যাবে। বন্ধ সময়ের SMS সকালে যাবে' },
   { key: 'mobile_only', label: 'শুধু মোবাইল নাম্বারে SMS (01XXXXXXXXX)', type: 'bool', def: 1, help: '09xxx এর মতো ল্যান্ডলাইন/IP নাম্বার বাদ' },
   { key: 'max_sms_per_run', label: 'প্রতিবারে সর্বোচ্চ কতটা SMS পাঠাবে', type: 'int', def: 30, min: 1, max: 500 },
+  { key: 'voice_enabled', label: 'অটোমেটিক ভয়েস কল চালু', type: 'bool', def: 0, help: 'চালু থাকলে নতুন মিসড কলে SMS-এর পাশাপাশি রেকর্ড করা অডিও বাজিয়ে একটা কলও যাবে। টেস্ট মোড চালু থাকলে আসল কল যাবে না' },
+  { key: 'voice_api_url', label: 'ভয়েস API ঠিকানা (URL)', type: 'url', def: '', help: 'খালি রাখলে ডিফল্ট: https://vsms.softcents.com/api' },
+  { key: 'voice_api_token', label: 'ভয়েস API Token', type: 'secret', def: '', help: 'ভয়েস প্যানেলের API & Settings → API Tokens থেকে' },
+  { key: 'voice_caller_id', label: 'Caller ID (সংখ্যা)', type: 'text', def: '', help: 'কোন নাম্বার থেকে কল যাবে — সারাংশের "Caller ID ও অডিও তালিকা" বোতাম চাপলে ID দেখাবে' },
+  { key: 'voice_audio_id', label: 'অডিও ID (সংখ্যা)', type: 'text', def: '', help: 'কোন রেকর্ড করা অডিও বাজবে — অডিওটা ভয়েস প্যানেলে আপলোড করে অনুমোদিত হতে হবে' },
+  { key: 'voice_delay_minutes', label: 'মিসড কলের কত মিনিট পরে ভয়েস কল যাবে', type: 'int', def: 10, min: 0, max: 240, help: 'এর মধ্যে কলারের সাথে কথা হয়ে গেলে কল যাবে না' },
+  { key: 'voice_cooldown_days', label: 'একই নাম্বারে আবার ভয়েস কলের আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365 },
+  { key: 'voice_max_per_run', label: 'প্রতিবারে সর্বোচ্চ কতটা ভয়েস কল', type: 'int', def: 20, min: 1, max: 200 },
   { key: 'sms_template', label: 'SMS-এর লেখা', type: 'textarea', def: DEFAULT_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {site_name} {hotline} {caller}' },
   {
     key: 'sms_provider',
@@ -135,6 +143,23 @@ function init(dbPath) {
     );
     CREATE INDEX IF NOT EXISTS idx_sms_status ON sms_log(site_id, status, due_at);
     CREATE INDEX IF NOT EXISTS idx_sms_caller ON sms_log(site_id, caller);
+    CREATE TABLE IF NOT EXISTS voice_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      caller TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      provider_call_id TEXT,
+      call_status TEXT,
+      duration INTEGER,
+      provider_response TEXT,
+      missed_at TEXT,
+      due_at TEXT,
+      created_at TEXT NOT NULL,
+      sent_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_status ON voice_log(site_id, status, due_at);
+    CREATE INDEX IF NOT EXISTS idx_voice_caller ON voice_log(site_id, caller);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       site_id INTEGER,

@@ -82,7 +82,7 @@ function layout({ title, body, flash, user }) {
 <title>${esc(title)} — মিসড কল SMS</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap" rel="stylesheet">
 <style>${CSS}</style></head><body>
-<header class="top"><div class="in"><a class="brand" href="/">মিসড কল <span>অটো-SMS</span></a>
+<header class="top"><div class="in"><a class="brand" href="/">মিসড কল <span>অটো-SMS ও কল</span></a>
 ${user ? `<form method="post" action="/logout"><button>লগআউট</button></form>` : ''}</div></header>
 <main>${fl}${body}</main></body></html>`;
 }
@@ -94,6 +94,7 @@ function siteTabs(site, active) {
     ['/agents', 'এজেন্ট'],
     ['/callers', 'কলার'],
     ['/sms', 'SMS লগ'],
+    ['/voice', 'ভয়েস কল'],
     ['/events', 'ইভেন্ট'],
     ['/settings', 'সেটিংস'],
   ];

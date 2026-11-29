@@ -112,6 +112,40 @@ async function main() {
   });
   process.env.SOFTCENTS_API_URL = `http://127.0.0.1:${softSrv.address().port}/api/v1`;
 
+  // নকল Softcents ভয়েস (vsms): Bearer token, POST /api/calls, GET /api/calls, /account/balance, /callers, /audio
+  const voiceSent = [];
+  const voiceMock = { fail: null, history: new Map() };
+  const voiceSrv = await listen((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      const send = (code, obj) => {
+        res.statusCode = code;
+        res.end(JSON.stringify(obj));
+      };
+      const tokenOk = req.headers.authorization === 'Bearer VTOKEN' || url.searchParams.get('api_key') === 'VTOKEN';
+      if (!tokenOk) return send(401, { status: 'error', code: 2002, message: 'Invalid or Expired API Token' });
+      if (url.pathname === '/api/calls' && req.method === 'POST') {
+        const b = JSON.parse(body);
+        voiceSent.push({ ...b, accept: req.headers.accept });
+        if (voiceMock.fail) return send(voiceMock.fail.http, { status: 'error', code: voiceMock.fail.code, message: voiceMock.fail.message });
+        const id = 1000 + voiceSent.length;
+        voiceMock.history.set(String(id), { status: 'initiated' });
+        return send(201, { status: 'success', code: 1000, message: 'Voice Call Submitted Successfully', data: { id, uuid: `u-${id}`, caller_id: b.caller_id, audio_id: b.audio_id, phone_number: '+88' + b.phone_number, status: 'initiated' } });
+      }
+      if (url.pathname === '/api/calls' && req.method === 'GET') {
+        return send(200, { status: 'success', code: 1003, data: [...voiceMock.history].map(([id, v]) => ({ id: Number(id), status: v.status, duration: v.duration || 0 })) });
+      }
+      if (url.pathname === '/api/account/balance') return send(200, { status: 'success', code: 1002, data: { balance: 1500.5, pulse_rate: 0.45, pulse_duration: 30 } });
+      if (url.pathname === '/api/callers') return send(200, { status: 'success', data: [{ id: 1, caller_number: '09617510210', enabled: true }] });
+      if (url.pathname === '/api/audio') return send(200, { status: 'success', data: [{ id: 12, name: 'Missed call sorry', duration: 18, approval: 'approved' }] });
+      send(404, { status: 'error', message: 'not found' });
+    });
+  });
+  process.env.VOICE_API_URL = `http://127.0.0.1:${voiceSrv.address().port}/api`;
+
   process.env.MCONNEX_BASE_URL = `http://127.0.0.1:${mconnexSrv.address().port}/api/v1`;
   process.env.SMS_API_URL = `http://127.0.0.1:${smsSrv.address().port}/api/smsapi`;
   process.env.ADMIN_USER = 'admin';
@@ -389,6 +423,77 @@ async function main() {
   ok(/Client ID/.test(smsMod.missingConfig(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId))), 'Client ID না থাকলে কী বাকি সেটা বলে');
   db.prepare("UPDATE sites SET sms_client_id = 'CID'").run();
 
+  console.log('\n৯ক. অটোমেটিক ভয়েস কল');
+  const voiceMod = require('../src/voice');
+  db.prepare("UPDATE sites SET voice_enabled = 1, voice_api_token = 'VTOKEN', voice_caller_id = '1', voice_audio_id = '12', voice_delay_minutes = 10, dry_run = 0 WHERE id = ?").run(siteId);
+  mock.rows.push(call('01780000001', 'MISSED CALL', 2));
+  await engine.runSite(siteId, { force: true });
+  const vq = db.prepare("SELECT * FROM voice_log WHERE caller = '01780000001'").get();
+  ok(vq && vq.status === 'queued' && vq.due_at > time.now(), 'নতুন মিসড কলে ভয়েস কল ১০ মিনিট দেরিতে লাইনে উঠেছে');
+  ok(!!softSent.find((x) => x.numbers === '8801780000001'), 'একই সাথে SMS-ও গেছে');
+  db.prepare("UPDATE voice_log SET due_at = ? WHERE caller = '01780000001'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  const vc = voiceSent[voiceSent.length - 1];
+  ok(vc && vc.phone_number === '01780000001' && vc.caller_id === 1 && vc.audio_id === 12, 'ভয়েস API-তে সঠিক নাম্বার, Caller ID আর অডিও ID গেছে (সংখ্যা হিসেবে)');
+  const vrow = db.prepare("SELECT * FROM voice_log WHERE caller = '01780000001'").get();
+  ok(vrow.status === 'called' && vrow.provider_call_id && vrow.call_status === 'initiated', 'লগে "কল গেছে" আর কল ID রেকর্ড হয়েছে');
+  // ফলাফল হালনাগাদ
+  voiceMock.history.set(vrow.provider_call_id, { status: 'completed', duration: 18 });
+  const sync = await engine.syncVoiceStatuses(siteId, { force: true });
+  const vrow2 = db.prepare("SELECT * FROM voice_log WHERE caller = '01780000001'").get();
+  ok(sync.updated === 1 && vrow2.call_status === 'completed' && vrow2.duration === 18, 'কল ধরেছে কিনা (completed, ১৮ সেকেন্ড) হালনাগাদ হয়েছে');
+  // কুলডাউন
+  let vBefore = voiceSent.length;
+  mock.rows.push(call('01780000001', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE voice_log SET due_at = ? WHERE status = 'queued'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  ok(voiceSent.length === vBefore, '৭ দিনের মধ্যে আবার মিসড কল দিলেও দ্বিতীয় ভয়েস কল যায়নি');
+  // পরে কথা হলে বাদ
+  mock.rows.push(call('01780000002', 'MISSED CALL', 3));
+  await engine.runSite(siteId, { force: true });
+  mock.rows.push(call('01780000002', 'ANSWERED', 1));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE voice_log SET due_at = ? WHERE status = 'queued'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  ok(!voiceSent.find((x) => x.phone_number === '01780000002') && db.prepare("SELECT status FROM voice_log WHERE caller = '01780000002'").get().status === 'skipped', 'মিসড কলের পরে কথা হয়ে গেলে ভয়েস কল বাদ');
+  // ব্যালেন্স শেষ (3000) → থামে; লাইন ব্যস্ত (4001) → পরে আবার
+  voiceMock.fail = { http: 422, code: 3000, message: 'Insufficient Balance.' };
+  mock.rows.push(call('01780000003', 'MISSED CALL', 1), call('01780000004', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE voice_log SET due_at = ? WHERE status = 'queued'").run(time.minutesAgo(1));
+  vBefore = voiceSent.length;
+  await engine.sendQueue(siteId);
+  const f3 = db.prepare("SELECT status, reason FROM voice_log WHERE caller = '01780000003'").get();
+  ok(voiceSent.length === vBefore + 1 && f3.status === 'failed' && /ভয়েস ব্যালেন্স শেষ/.test(f3.reason), 'ভয়েস ব্যালেন্স শেষ (কোড 3000) হলে বাংলায় কারণ দেখায় আর বাকি কল থামে');
+  ok(db.prepare("SELECT status FROM voice_log WHERE caller = '01780000004'").get().status === 'queued', 'বাকি ভয়েস কল লাইনে অপেক্ষা করছে');
+  voiceMock.fail = { http: 503, code: 4001, message: 'Telephony Channel Congestion' };
+  await engine.sendQueue(siteId);
+  const f4 = db.prepare("SELECT status, reason, due_at FROM voice_log WHERE caller = '01780000004'").get();
+  ok(f4.status === 'queued' && /আবার চেষ্টা করবে/.test(f4.reason) && f4.due_at > time.now(), 'লাইন ব্যস্ত (কোড 4001) হলে ব্যর্থ না হয়ে ১০ মিনিট পরে আবার চেষ্টার জন্য থাকে');
+  voiceMock.fail = null;
+  // টেস্ট মোড
+  db.prepare('UPDATE sites SET dry_run = 1 WHERE id = ?').run(siteId);
+  mock.rows.push(call('01780000005', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE voice_log SET due_at = ? WHERE caller = '01780000005'").run(time.minutesAgo(1));
+  vBefore = voiceSent.length;
+  await engine.sendQueue(siteId);
+  ok(voiceSent.length === vBefore && db.prepare("SELECT status FROM voice_log WHERE caller = '01780000005'").get().status === 'dry_run', 'টেস্ট মোডে আসল ভয়েস কল যায়নি, লগে দেখাচ্ছে');
+  db.prepare('UPDATE sites SET dry_run = 0 WHERE id = ?').run(siteId);
+  // ভুল Token
+  const badTok = await voiceMod.call({ ...db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), voice_api_token: 'WRONG' }, '01780000009');
+  ok(!badTok.ok && badTok.fatal && /Token ভুল/.test(badTok.error), 'ভুল Token হলে স্পষ্ট বাংলা ত্রুটি দেখায়');
+  const vlists = await voiceMod.lists(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId));
+  ok(vlists.ok && vlists.callers[0].includes('09617510210') && vlists.audios[0].includes('12 = Missed call sorry'), 'Caller ID আর অডিওর তালিকা আনা যায়');
+  ok(/1500.5 টাকা/.test((await voiceMod.balance(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId))).text), 'ভয়েস ব্যালেন্স দেখা যায়');
+  // বন্ধ থাকলে লাইনে ওঠে না
+  db.prepare('UPDATE sites SET voice_enabled = 0 WHERE id = ?').run(siteId);
+  mock.rows.push(call('01780000006', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  ok(!db.prepare("SELECT 1 FROM voice_log WHERE caller = '01780000006'").get(), 'ভয়েস কল বন্ধ থাকলে লাইনে ওঠে না');
+  db.prepare('UPDATE sites SET voice_enabled = 1 WHERE id = ?').run(siteId);
+
   console.log('\n১০. প্যানেল');
   const { createApp } = require('../src/server');
   const app = createApp();
@@ -420,6 +525,18 @@ async function main() {
   ok((await (await req(`/sites/${siteId}`)).text()).includes('কল টানা চলছে'), 'সারাংশে "কল টানা চলছে" দেখাচ্ছে');
   while (engine.pollStatus(siteId).running) await new Promise((r) => setTimeout(r, 100));
   mock.delay = 0;
+  for (const p of ['/voice', '/voice?status=called']) {
+    ok((await req(`/sites/${siteId}${p}`)).status === 200, `পেজ খুলছে: /sites/${siteId}${p}`);
+  }
+  const voiceHtml = await (await req(`/sites/${siteId}/voice`)).text();
+  ok(voiceHtml.includes('01780000001') && voiceHtml.includes('ধরেছে, শুনেছে'), 'ভয়েস কল ট্যাবে কল আর ফলাফল দেখা যাচ্ছে');
+  const tv = await req(`/sites/${siteId}/test-voice`, { number: '01780000099' });
+  ok((await (await req(tv.headers.get('location'))).text()).includes('টেস্ট ভয়েস কল পাঠানো হয়েছে'), 'প্যানেলের "টেস্ট কল করুন" কাজ করছে');
+  const vl = await req(`/sites/${siteId}/voice-lists`, { x: '1' });
+  ok((await (await req(vl.headers.get('location'))).text()).includes('09617510210'), 'প্যানেলে Caller ID ও অডিও তালিকা দেখায়');
+  const sumHtml = await (await req(`/sites/${siteId}`)).text();
+  ok(sumHtml.includes('আজ ভয়েস কল গেছে') && !sumHtml.includes('VTOKEN'), 'সারাংশে ভয়েস কলের হিসাব দেখায়, Token দেখায় না');
+  ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes('VTOKEN'), 'সেটিংস পেজে ভয়েস Token দেখা যায় না');
   const callsHtml = await (await req(`/sites/${siteId}/calls`)).text();
   ok(callsHtml.includes('01810000001') && callsHtml.includes('মিসড কল'), 'মিসড কল ট্যাবে আজকের মিসড কলের নাম্বার দেখা যাচ্ছে');
   for (const p of ['', '/calls?view=all', '/calls?view=answered&q=0181', '/agents', '/callers', '/sms', '/sms?status=sent', '/events', '/settings']) {
@@ -457,6 +574,7 @@ async function main() {
   mconnexSrv.close();
   smsSrv.close();
   softSrv.close();
+  voiceSrv.close();
   console.log(`\nসব ${pass}টি টেস্ট পাস ✅`);
 }
 

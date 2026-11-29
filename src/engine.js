@@ -3,6 +3,7 @@ const dbm = require('./db');
 const time = require('./time');
 const mconnex = require('./mconnex');
 const sms = require('./sms');
+const voice = require('./voice');
 
 const running = new Set();
 
@@ -114,6 +115,13 @@ function handleMissed(site, call, hotlines) {
     return 'not_mobile';
   }
 
+  if (site.voice_enabled) queueVoice(site, caller, call.date);
+  return queueSms(site, caller, call.date);
+}
+
+function queueSms(site, caller, missedAt) {
+  const d = db();
+  const call = { date: missedAt };
   const pending = d
     .prepare("SELECT id FROM sms_log WHERE site_id = ? AND caller = ? AND status = 'queued' LIMIT 1")
     .get(site.id, caller);
@@ -136,6 +144,135 @@ function handleMissed(site, call, hotlines) {
     due_at: time.addMinutes(call.date, Number(site.sms_delay_minutes) || 0),
   });
   return 'queued';
+}
+
+// ---------- ভয়েস কলের লাইন ----------
+function voiceInCooldown(site, callerNumber) {
+  const days = Number(site.voice_cooldown_days) || 0;
+  if (days <= 0) return false;
+  const statuses = site.dry_run ? "('called','dry_run')" : "('called')";
+  return !!db()
+    .prepare(`SELECT 1 FROM voice_log WHERE site_id = ? AND caller = ? AND status IN ${statuses} AND sent_at >= ? LIMIT 1`)
+    .get(site.id, callerNumber, time.daysAgo(days));
+}
+
+function logVoice(site, fields) {
+  db()
+    .prepare(
+      `INSERT INTO voice_log (site_id, caller, status, reason, missed_at, due_at, created_at, sent_at)
+       VALUES (@site_id, @caller, @status, @reason, @missed_at, @due_at, @created_at, @sent_at)`
+    )
+    .run({ site_id: site.id, reason: null, missed_at: null, due_at: null, sent_at: null, created_at: time.now(), ...fields });
+}
+
+function queueVoice(site, caller, missedAt) {
+  const pending = db()
+    .prepare("SELECT 1 FROM voice_log WHERE site_id = ? AND caller = ? AND status = 'queued' LIMIT 1")
+    .get(site.id, caller);
+  if (pending) return 'already_queued';
+  if (voiceInCooldown(site, caller)) {
+    logVoice(site, { caller, status: 'skipped', reason: `${site.voice_cooldown_days} দিনের মধ্যে আগেই ভয়েস কল গেছে`, missed_at: missedAt });
+    return 'cooldown';
+  }
+  logVoice(site, {
+    caller,
+    status: 'queued',
+    missed_at: missedAt,
+    due_at: time.addMinutes(missedAt, Number(site.voice_delay_minutes) || 0),
+  });
+  return 'queued';
+}
+
+async function processVoiceQueue(siteId) {
+  const site = getSite(siteId);
+  if (!site || !site.voice_enabled) return { called: 0 };
+  if (time.inQuietHours(site.quiet_start, site.quiet_end)) return { called: 0, quiet: true };
+  const d = db();
+  const due = d
+    .prepare("SELECT * FROM voice_log WHERE site_id = ? AND status = 'queued' AND due_at <= ? ORDER BY due_at, id LIMIT ?")
+    .all(site.id, time.now(), Math.max(1, Number(site.voice_max_per_run) || 20));
+  if (!due.length) return { called: 0 };
+
+  const missing = voice.missingConfig(site);
+  if (missing && !site.dry_run) {
+    dbm.logEvent(site.id, 'error', `ভয়েস কল লাইনে অপেক্ষা করছে: ${missing}`);
+    return { called: 0 };
+  }
+  const finish = d.prepare(
+    `UPDATE voice_log SET status = @status, reason = @reason, provider_call_id = @provider_call_id, call_status = @call_status,
+       provider_response = @provider_response, sent_at = @sent_at WHERE id = @id`
+  );
+  const base = { reason: null, provider_call_id: null, call_status: null, provider_response: null, sent_at: null };
+  let called = 0;
+
+  for (const item of due) {
+    if (site.skip_if_answered) {
+      const talked = d
+        .prepare("SELECT 1 FROM calls WHERE site_id = ? AND caller = ? AND UPPER(status) = 'ANSWERED' AND call_date > ? LIMIT 1")
+        .get(site.id, item.caller, item.missed_at || '');
+      if (talked) {
+        finish.run({ ...base, id: item.id, status: 'skipped', reason: 'পরে কলারের সাথে কথা হয়েছে', sent_at: time.now() });
+        continue;
+      }
+    }
+    if (voiceInCooldown(site, item.caller)) {
+      finish.run({ ...base, id: item.id, status: 'skipped', reason: `${site.voice_cooldown_days} দিনের মধ্যে আগেই ভয়েস কল গেছে`, sent_at: time.now() });
+      continue;
+    }
+    if (site.dry_run) {
+      finish.run({ ...base, id: item.id, status: 'dry_run', reason: 'টেস্ট মোড — আসলে কল যায়নি', sent_at: time.now() });
+      called++;
+      continue;
+    }
+    const r = await voice.call(site, item.caller);
+    if (r.ok) {
+      finish.run({ ...base, id: item.id, status: 'called', provider_call_id: r.callId != null ? String(r.callId) : null, call_status: r.callStatus || 'initiated', provider_response: r.raw, sent_at: time.now() });
+      called++;
+    } else if (r.retry && Date.now() - time.parse(item.missed_at || time.now()) < 12 * 3600 * 1000) {
+      d.prepare('UPDATE voice_log SET reason = ?, provider_response = ?, due_at = ? WHERE id = ?').run(
+        `আবার চেষ্টা করবে — ${r.error}`,
+        r.raw,
+        time.addMinutes(time.now(), 10),
+        item.id
+      );
+      dbm.logEvent(site.id, 'error', `ভয়েস কল সাময়িকভাবে যায়নি, ১০ মিনিট পরে আবার চেষ্টা: ${r.error}`);
+      break;
+    } else {
+      finish.run({ ...base, id: item.id, status: 'failed', reason: r.error, provider_response: r.raw, sent_at: time.now() });
+      dbm.logEvent(site.id, 'error', `${item.caller}-এ ভয়েস কল ব্যর্থ: ${r.error}`);
+      if (r.fatal) break;
+    }
+  }
+  return { called };
+}
+
+// কল যাওয়ার পরে ধরেছে কিনা — Softcents-এর কল হিস্ট্রি থেকে (প্রতি সাইটে ৫ মিনিটে একবার)
+const lastStatusSync = new Map();
+async function syncVoiceStatuses(siteId, { force = false } = {}) {
+  const site = getSite(siteId);
+  if (!site || !site.voice_api_token) return { updated: 0 };
+  if (!force && Date.now() - (lastStatusSync.get(siteId) || 0) < 5 * 60 * 1000) return { updated: 0 };
+  const d = db();
+  const open = d
+    .prepare(
+      `SELECT id, provider_call_id FROM voice_log WHERE site_id = ? AND status = 'called' AND provider_call_id IS NOT NULL
+         AND (call_status IS NULL OR call_status NOT IN ('completed','no_answer','busy','failed')) AND sent_at >= ?`
+    )
+    .all(site.id, time.minutesAgo(24 * 60));
+  if (!open.length) return { updated: 0 };
+  lastStatusSync.set(siteId, Date.now());
+  const r = await voice.recentStatuses(site);
+  if (!r.ok) return { updated: 0, error: r.error };
+  const upd = d.prepare('UPDATE voice_log SET call_status = ?, duration = ? WHERE id = ?');
+  let updated = 0;
+  for (const row of open) {
+    const s = r.map.get(String(row.provider_call_id));
+    if (s && s.status) {
+      upd.run(s.status, s.duration, row.id);
+      updated++;
+    }
+  }
+  return { updated };
 }
 
 // ---------- এলোমেলো সময় ----------
@@ -376,7 +513,10 @@ async function sendQueue(siteId) {
   if (running.has(siteId)) return { busy: true };
   running.add(siteId);
   try {
-    return await processQueue(siteId);
+    const smsResult = await processQueue(siteId);
+    const voiceResult = await processVoiceQueue(siteId);
+    await syncVoiceStatuses(siteId).catch(() => {});
+    return { ...smsResult, voice: voiceResult };
   } finally {
     running.delete(siteId);
   }
@@ -417,4 +557,18 @@ function stop() {
   if (timer) clearInterval(timer);
 }
 
-module.exports = { start, stop, runSite, startPoll, pollStatus, sendQueue, pollSite, processQueue, assignAgent, handleMissed, inCooldown };
+module.exports = {
+  start,
+  stop,
+  runSite,
+  startPoll,
+  pollStatus,
+  sendQueue,
+  pollSite,
+  processQueue,
+  processVoiceQueue,
+  syncVoiceStatuses,
+  assignAgent,
+  handleMissed,
+  inCooldown,
+};
