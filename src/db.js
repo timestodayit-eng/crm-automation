@@ -42,6 +42,13 @@ const SITE_SETTINGS = [
     ],
     help: 'যে কোম্পানির অ্যাকাউন্ট থেকে SMS যাবে। নিচে শুধু সেই কোম্পানির ঘরগুলো পূরণ করলেই হবে',
   },
+  {
+    key: 'sms_api_url',
+    label: 'SMS API ঠিকানা (URL)',
+    type: 'url',
+    def: '',
+    help: 'খালি রাখলে ডিফল্ট ঠিকানা — Softcents: https://sms.softcents.com/api/v1 · BulkSMSBD: https://bulksmsbd.net/api/smsapi। কোম্পানি ঠিকানা বদলালে এখানে নতুনটা দিন (Softcents-এর পুরো .../send-sms লিংক দিলেও চলবে)',
+  },
   { key: 'sms_client_id', label: 'Softcents Client ID', type: 'text', def: '' },
   { key: 'sms_client_secret', label: 'Softcents Client Secret', type: 'secret', def: '' },
   { key: 'sms_api_key', label: 'BulkSMSBD API Key', type: 'secret', def: '' },

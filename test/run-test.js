@@ -375,6 +375,16 @@ async function main() {
   const g = softSent[softSent.length - 1];
   ok(viaGet.ok && g.viaGet && g.numbers === '8801810000040' && g.contents === 'বাংলা টেস্ট & Hello', 'POST-এ 404 এলে GET পদ্ধতিতে পাঠিয়েছে, বাংলা লেখাও ঠিক গেছে');
   softMock.postBroken = false;
+  // ড্যাশবোর্ডের API ঠিকানা .env-এর চেয়ে আগে
+  const softBase = process.env.SOFTCENTS_API_URL;
+  db.prepare('UPDATE sites SET sms_api_url = ? WHERE id = ?').run('http://127.0.0.1:1/api/v1', siteId);
+  const viaBad = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000041', 'x');
+  ok(!viaBad.ok && /পৌঁছানো যায়নি/.test(viaBad.error), 'ড্যাশবোর্ডে দেওয়া API ঠিকানাই ব্যবহার হয় (.env-এর ঠিকানা নয়)');
+  db.prepare('UPDATE sites SET sms_api_url = ? WHERE id = ?').run(`${softBase}/send-sms`, siteId);
+  const viaFull = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000042', 'x');
+  ok(viaFull.ok && softSent[softSent.length - 1].numbers === '8801810000042', 'পুরো .../send-sms লিংক দিলেও ঠিকমতো কাজ করে');
+  ok(smsMod.providerOf({ sms_provider: 'softcents' }).sendUrl({}).startsWith(softBase), 'ড্যাশবোর্ডে খালি থাকলে আগের ঠিকানা ব্যবহার হয়');
+  db.prepare("UPDATE sites SET sms_api_url = '' WHERE id = ?").run(siteId);
   db.prepare("UPDATE sites SET sms_client_id = ''").run();
   ok(/Client ID/.test(smsMod.missingConfig(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId))), 'Client ID না থাকলে কী বাকি সেটা বলে');
   db.prepare("UPDATE sites SET sms_client_id = 'CID'").run();
@@ -430,6 +440,12 @@ async function main() {
   ok(/<option value="softcents" selected>/.test(settingsHtml), 'সেটিংসে SMS কোম্পানি বাছাইয়ের ঘরে Softcents বেছে রাখা আছে');
   await req(`/sites/${siteId}/settings`, new URLSearchParams([['sms_provider', 'hacked'], ['sms_client_secret', '']]));
   ok(db.prepare('SELECT sms_provider, sms_client_secret FROM sites WHERE id = ?').get(siteId).sms_provider === 'softcents', 'তালিকার বাইরের কোম্পানি সেভ হয় না');
+  await req(`/sites/${siteId}/settings`, new URLSearchParams([['sms_api_url', 'javascript:alert(1)']]));
+  ok(db.prepare('SELECT sms_api_url FROM sites WHERE id = ?').get(siteId).sms_api_url === '', 'ভুল ধরনের API লিংক সেভ হয় না');
+  await req(`/sites/${siteId}/settings`, new URLSearchParams([['sms_api_url', ' https://sms.example.com/api/v2 ']]));
+  ok(db.prepare('SELECT sms_api_url FROM sites WHERE id = ?').get(siteId).sms_api_url === 'https://sms.example.com/api/v2', 'প্যানেল থেকে নতুন API ঠিকানা সেভ হয়');
+  ok((await (await req(`/sites/${siteId}`)).text()).includes('https://sms.example.com/api/v2/send-sms'), 'সারাংশে বর্তমান API ঠিকানা দেখায়');
+  await req(`/sites/${siteId}/settings`, new URLSearchParams([['sms_api_url', '']]));
   const balRes = await req(`/sites/${siteId}/sms-balance`, { x: '1' });
   const afterBal = await (await req(balRes.headers.get('location'))).text();
   ok(afterBal.includes('1250.5 BDT'), 'প্যানেলের "SMS ব্যালেন্স দেখুন" বোতাম কাজ করছে');

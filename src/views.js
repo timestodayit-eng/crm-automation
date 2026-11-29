@@ -60,7 +60,7 @@ th{font-weight:600;color:var(--muted);font-size:13px;background:#fafbf9}
 .btn.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line)}
 .btn.danger{background:var(--red)}.btn.small{padding:4px 10px;font-size:13px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-input[type=text],input[type=password],input[type=number],input[type=time],input[type=search],textarea,select{font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:7px 10px;background:#fff;color:var(--ink);width:100%}
+input[type=text],input[type=url],input[type=password],input[type=number],input[type=time],input[type=search],textarea,select{font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:7px 10px;background:#fff;color:var(--ink);width:100%}
 textarea{min-height:90px}
 label.f{display:block;margin-bottom:14px}label.f>span{display:block;font-weight:600;margin-bottom:4px}
 .help{color:var(--muted);font-size:13px;margin-top:3px}
@@ -119,7 +119,7 @@ function settingField(s, value) {
   if (s.type === 'secret') {
     return `<label class="f"><span>${esc(s.label)}</span><input type="password" ${name} autocomplete="new-password" placeholder="${value ? '•••••••• (রাখা আছে — বদলাতে নতুনটা লিখুন)' : 'দেওয়া নেই'}">${help}</label>`;
   }
-  const type = s.type === 'int' ? 'number' : s.type === 'time' ? 'time' : 'text';
+  const type = s.type === 'int' ? 'number' : s.type === 'time' ? 'time' : s.type === 'url' ? 'url' : 'text';
   const extra = s.type === 'int' ? `min="${s.min}" max="${s.max}"` : '';
   return `<label class="f"><span>${esc(s.label)}</span><input type="${type}" ${name} value="${esc(value)}" ${extra}>${help}</label>`;
 }

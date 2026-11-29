@@ -168,7 +168,7 @@ ${s.dry_run && s.enabled ? '<div class="warn">টেস্ট মোড চা�
 ${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক: ${esc(s.next_poll_at.slice(11, 16))}-এর পরে${s.next_sweep_at ? ` · পরের নিরাপত্তা চেক: ${esc(s.next_sweep_at.slice(11, 16))}-এর পরে` : ''}</span>` : ''}</p>
 <div class="row"><form method="post" action="/sites/${s.id}/poll"><button class="btn">এখনই কল চেক করুন</button></form>
 <form method="post" action="/sites/${s.id}/test-login"><button class="btn ghost">mConnex লগইন টেস্ট</button></form></div></div>
-<div class="card"><h2>টেস্ট SMS পাঠান</h2><p class="help">SMS কোম্পানি: <b>${esc(sms.providerOf(s).label)}</b>। এটা টেস্ট মোড চালু থাকলেও আসল SMS পাঠায় — নিজের নাম্বার দিয়ে দেখুন লেখাটা কেমন যায়।</p>
+<div class="card"><h2>টেস্ট SMS পাঠান</h2><p class="help">SMS কোম্পানি: <b>${esc(sms.providerOf(s).label)}</b> · API: <code>${esc(sms.providerOf(s).sendUrl(s))}</code>। এটা টেস্ট মোড চালু থাকলেও আসল SMS পাঠায় — নিজের নাম্বার দিয়ে দেখুন লেখাটা কেমন যায়।</p>
 <div class="row"><form method="post" action="/sites/${s.id}/test-sms" class="row"><input type="text" name="number" placeholder="01XXXXXXXXX" style="max-width:220px" required><button class="btn ghost">পাঠান</button></form>
 <form method="post" action="/sites/${s.id}/sms-balance"><button class="btn ghost">SMS ব্যালেন্স দেখুন</button></form></div></div>
 <div class="card"><h2>সাম্প্রতিক SMS</h2>${smsTable(recent)}<p><a href="/sites/${s.id}/sms">সব দেখুন →</a></p></div>`;
@@ -484,7 +484,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['mConnex', ['mconnex_login', 'mconnex_password', 'hotlines']],
       ['কল চেক', ['poll_min_minutes', 'poll_max_minutes', 'overlap_min_minutes', 'overlap_max_minutes', 'sweep_minutes', 'lookback_minutes', 'page_limit', 'request_timeout_minutes']],
       ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
-      ['SMS কোম্পানি', ['sms_provider', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
+      ['SMS কোম্পানি', ['sms_provider', 'sms_api_url', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
       ['SMS-এর লেখা', ['sms_template']],
     ];
     const byKey = Object.fromEntries(dbm.SITE_SETTINGS.map((x) => [x.key, x]));
@@ -515,6 +515,12 @@ ${groups.map(([title, keys]) => `<div class="card"><h2>${title}</h2><div class="
           continue;
         }
         v = n;
+      } else if (s.type === 'url') {
+        v = String(v).trim();
+        if (v && !/^https?:\/\/[^\s]+$/i.test(v)) {
+          errors.push(`${s.label}: http:// বা https:// দিয়ে শুরু হওয়া সঠিক লিংক দিন`);
+          continue;
+        }
       } else if (s.type === 'select') {
         if (!s.options.some(([o]) => o === v)) continue;
       } else if (s.type === 'time') {
