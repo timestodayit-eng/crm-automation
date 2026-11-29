@@ -146,6 +146,51 @@ async function main() {
   });
   process.env.VOICE_API_URL = `http://127.0.0.1:${voiceSrv.address().port}/api`;
 
+  // নকল Google Apps Script ওয়েব অ্যাপ: POST চালায়, তারপর Google-এর মতো 302 দিয়ে ফলাফলের পাতায় পাঠায়
+  const gsheet = { tabs: {}, results: new Map(), posts: 0, html: false };
+  const gsSrv = await listen((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (url.pathname === '/macros/s/TEST/exec' && req.method === 'POST') {
+        if (gsheet.html) {
+          res.setHeader('Content-Type', 'text/html');
+          return res.end('<html><body>Sign in - Google Accounts</body></html>');
+        }
+        gsheet.posts++;
+        const r = JSON.parse(body);
+        let out;
+        if (r.secret !== 'GSECRET') out = { ok: false, error: 'wrong secret' };
+        else if (r.ping) out = { ok: true, spreadsheet: 'Coastal backup' };
+        else {
+          const tab = (gsheet.tabs[r.sheet] = gsheet.tabs[r.sheet] || { headers: r.headers, rows: new Map() });
+          let appended = 0;
+          let updated = 0;
+          for (const row of r.rows) {
+            const k = String(row[r.key]);
+            if (tab.rows.has(k)) updated++;
+            else appended++;
+            tab.rows.set(k, row);
+          }
+          out = { ok: true, appended, updated };
+        }
+        const id = String(gsheet.results.size + 1);
+        gsheet.results.set(id, out);
+        res.statusCode = 302;
+        res.setHeader('Location', `/macros/echo?id=${id}`);
+        return res.end();
+      }
+      if (url.pathname === '/macros/echo' && req.method === 'GET') {
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify(gsheet.results.get(url.searchParams.get('id'))));
+      }
+      res.statusCode = 404;
+      res.end('nope');
+    });
+  });
+  const gsUrl = `http://127.0.0.1:${gsSrv.address().port}/macros/s/TEST/exec`;
+
   process.env.MCONNEX_BASE_URL = `http://127.0.0.1:${mconnexSrv.address().port}/api/v1`;
   process.env.SMS_API_URL = `http://127.0.0.1:${smsSrv.address().port}/api/smsapi`;
   process.env.ADMIN_USER = 'admin';
@@ -516,6 +561,57 @@ async function main() {
   ok(again.started && backfillMod.status(siteId).added === 0, 'আবার চালালে একই কল দুবার জমা হয় না');
   ok(/পরের কল বট নিয়মিত/.test(backfillMod.start(siteId, time.now().slice(0, 10), time.now().slice(0, 10)).error || ''), 'আজকের কল আনতে দেয় না (বট নিজেই টানছে)');
 
+  console.log('\n৯গ. Google Sheet ব্যাকআপ');
+  const sheetMod = require('../src/sheet');
+  db.prepare("UPDATE sites SET sheet_enabled = 1, sheet_webhook_url = ?, sheet_secret = 'WRONG' WHERE id = ?").run(gsUrl, siteId);
+  let pingErr = '';
+  try {
+    await sheetMod.ping(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId));
+  } catch (e) {
+    pingErr = e.message;
+  }
+  ok(/গোপন কোড মেলেনি/.test(pingErr), 'ভুল গোপন কোডে স্পষ্ট বাংলা ত্রুটি');
+  db.prepare("UPDATE sites SET sheet_secret = 'GSECRET' WHERE id = ?").run(siteId);
+  ok((await sheetMod.ping(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId))) === 'Coastal backup', 'সংযোগ টেস্ট কাজ করে (Google-এর মতো redirect সহ)');
+  db.prepare("INSERT INTO voice_log (site_id, caller, status, provider_call_id, call_status, missed_at, created_at, sent_at) VALUES (?, '01780000050', 'called', '9050', 'initiated', ?, ?, ?)").run(siteId, time.minutesAgo(20), time.now(), time.minutesAgo(10));
+  const totalCalls = db.prepare('SELECT COUNT(*) c FROM calls WHERE site_id = ?').get(siteId).c;
+  const totalSms = db.prepare('SELECT COUNT(*) c FROM sms_log WHERE site_id = ?').get(siteId).c;
+  const totalVoice = db.prepare('SELECT COUNT(*) c FROM voice_log WHERE site_id = ?').get(siteId).c;
+  ok(sheetMod.pending(siteId) === totalCalls + totalSms + totalVoice, `শুরুতে সব সারি পাঠানো বাকি (${sheetMod.pending(siteId)})`);
+  const sync1 = await sheetMod.syncSite(siteId);
+  ok(!sync1.error && gsheet.tabs['কল'].rows.size === totalCalls && gsheet.tabs['SMS'].rows.size === totalSms && gsheet.tabs['ভয়েস কল'].rows.size === totalVoice,
+    `সব কল (${totalCalls}), SMS (${totalSms}) আর ভয়েস কল (${totalVoice}) Sheet-এ গেছে`);
+  ok(sheetMod.pending(siteId) === 0, 'সিঙ্কের পরে কিছু বাকি নেই');
+  ok(gsheet.tabs['কল'].headers.includes('কলার') && gsheet.tabs['SMS'].headers.includes('এজেন্ট') && gsheet.tabs['ভয়েস কল'].headers.includes('ফলাফল'), 'প্রতিটা ট্যাবে বাংলা শিরোনাম');
+  const aCall = [...gsheet.tabs['কল'].rows.values()].find((r) => r[3] === '01810000001');
+  ok(aCall && aCall[3] === '01810000001' && aCall[5] === 'মিসড কল', 'নাম্বার শুরুর ০ সহ গেছে, অবস্থা বাংলায়');
+  const posts1 = gsheet.posts;
+  await sheetMod.syncSite(siteId);
+  ok(gsheet.posts === posts1, 'নতুন কিছু না থাকলে আবার পাঠায় না');
+  // বদলানো সারি হালনাগাদ হয়, দুবার ওঠে না
+  const someVoice = db.prepare("SELECT id FROM voice_log WHERE site_id = ? AND caller = '01780000050'").get(siteId);
+  db.prepare("UPDATE voice_log SET call_status = 'no_answer' WHERE id = ?").run(someVoice.id);
+  mock.rows.push(call('01800000077', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  const sync2 = await sheetMod.syncSite(siteId);
+  ok(sync2.voice >= 1 && gsheet.tabs['ভয়েস কল'].rows.get(String(someVoice.id))[4] === 'ধরেনি' && gsheet.tabs['ভয়েস কল'].rows.size === totalVoice + (db.prepare('SELECT COUNT(*) c FROM voice_log WHERE site_id = ?').get(siteId).c - totalVoice),
+    'ভয়েস কলের ফলাফল বদলালে Sheet-এর সেই সারিই হালনাগাদ হয়');
+  ok([...gsheet.tabs['কল'].rows.values()].some((r) => r[3] === '01800000077'), 'নতুন মিসড কল পরের সিঙ্কে Sheet-এ গেছে');
+  // শুরু থেকে আবার পাঠালেও দুবার ওঠে না
+  const sizeBefore = gsheet.tabs['কল'].rows.size;
+  sheetMod.resetCursors(siteId);
+  await sheetMod.syncSite(siteId);
+  ok(gsheet.tabs['কল'].rows.size === sizeBefore, 'শুরু থেকে আবার পাঠালেও Sheet-এ কোনো সারি দুবার ওঠে না');
+  // অনুমতি না থাকলে (HTML পাতা)
+  gsheet.html = true;
+  mock.rows.push(call('01800000078', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  const syncErr = await sheetMod.syncSite(siteId);
+  ok(/Who has access: Anyone/.test(syncErr.error || '') && sheetMod.pending(siteId) > 0, 'স্ক্রিপ্টে অনুমতি না থাকলে কী করতে হবে বলে, আর ডেটা পরের বারের জন্য অপেক্ষা করে');
+  gsheet.html = false;
+  await sheetMod.syncSite(siteId);
+  ok(sheetMod.pending(siteId) === 0, 'সমস্যা মিটলে বাকি ডেটাও চলে গেছে');
+
   console.log('\n১০. প্যানেল');
   const { createApp } = require('../src/server');
   const app = createApp();
@@ -567,6 +663,10 @@ async function main() {
   ok(/text\/csv/.test(csvRes.headers.get('content-type')) && csvBuf[0] === 0xef && csvBuf[1] === 0xbb && csvBuf[2] === 0xbf && csv.includes('তারিখ ও সময়') && csv.includes('01791000000') && !csv.includes('ANSWERED'), 'মিসড কলের CSV ডাউনলোড হয় (বাংলা শিরোনাম, শুধু মিসড কল)');
   const bfBad = await req(`/sites/${siteId}/backfill`, { from: '', to: '' });
   ok((await (await req(bfBad.headers.get('location'))).text()).includes('শুরু আর শেষের তারিখ দিন'), 'তারিখ ছাড়া পুরনো কল আনা শুরু হয় না');
+  ok((await (await req(`/sites/${siteId}/sheet-guide`)).text()).includes('doPost'), 'Google Sheet সেটআপ গাইডে স্ক্রিপ্টের কোড দেখায়');
+  const sheetTestRes = await req(`/sites/${siteId}/sheet-test`, { x: '1' });
+  ok((await (await req(sheetTestRes.headers.get('location'))).text()).includes('সংযোগ ঠিক আছে'), 'প্যানেলের "সংযোগ টেস্ট" কাজ করছে');
+  ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes('GSECRET'), 'সেটিংস পেজে Google Sheet-এর গোপন কোড দেখা যায় না');
   const callsHtml = await (await req(`/sites/${siteId}/calls`)).text();
   ok(callsHtml.includes('01810000001') && callsHtml.includes('মিসড কল'), 'মিসড কল ট্যাবে আজকের মিসড কলের নাম্বার দেখা যাচ্ছে');
   for (const p of ['', '/calls?view=all', '/calls?view=answered&q=0181', '/agents', '/callers', '/sms', '/sms?status=sent', '/events', '/settings']) {
@@ -605,6 +705,7 @@ async function main() {
   smsSrv.close();
   softSrv.close();
   voiceSrv.close();
+  gsSrv.close();
   console.log(`\nসব ${pass}টি টেস্ট পাস ✅`);
 }
 

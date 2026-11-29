@@ -38,6 +38,9 @@ const SITE_SETTINGS = [
   { key: 'voice_delay_minutes', label: 'মিসড কলের কত মিনিট পরে ভয়েস কল যাবে', type: 'int', def: 10, min: 0, max: 240, help: 'এর মধ্যে কলারের সাথে কথা হয়ে গেলে কল যাবে না' },
   { key: 'voice_cooldown_days', label: 'একই নাম্বারে আবার ভয়েস কলের আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365 },
   { key: 'voice_max_per_run', label: 'প্রতিবারে সর্বোচ্চ কতটা ভয়েস কল', type: 'int', def: 20, min: 1, max: 200 },
+  { key: 'sheet_enabled', label: 'Google Sheet-এ ব্যাকআপ চালু', type: 'bool', def: 0, help: 'চালু থাকলে সব কল, SMS আর ভয়েস কলের তথ্য প্রায় ৫ মিনিট পর পর Google Sheet-এ কপি হবে' },
+  { key: 'sheet_webhook_url', label: 'Google Sheet স্ক্রিপ্টের Web App URL', type: 'url', def: '', help: 'Sheet-এ স্ক্রিপ্ট বসিয়ে Deploy করলে যে https://script.google.com/macros/s/.../exec লিংক পাবেন — সেটআপ গাইড দেখুন' },
+  { key: 'sheet_secret', label: 'Google Sheet গোপন কোড', type: 'secret', def: '', help: 'স্ক্রিপ্টের SECRET-এ যা লিখেছেন, হুবহু সেটাই' },
   { key: 'sms_template', label: 'SMS-এর লেখা', type: 'textarea', def: DEFAULT_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {site_name} {hotline} {caller}' },
   {
     key: 'sms_provider',
@@ -178,8 +181,28 @@ function init(dbPath) {
     db.exec(`ALTER TABLE sites ADD COLUMN ${s.key} ${type} NOT NULL DEFAULT ${def}`);
   }
   if (!existing.has('baseline_at')) db.exec('ALTER TABLE sites ADD COLUMN baseline_at TEXT');
-  for (const col of ['last_ok_end', 'next_poll_at', 'next_sweep_at']) {
+  for (const col of ['last_ok_end', 'next_poll_at', 'next_sweep_at', 'sheet_sms_cursor', 'sheet_voice_cursor', 'sheet_last_sync', 'sheet_last_status']) {
     if (!existing.has(col)) db.exec(`ALTER TABLE sites ADD COLUMN ${col} TEXT`);
+  }
+  if (!existing.has('sheet_calls_rowid')) db.exec('ALTER TABLE sites ADD COLUMN sheet_calls_rowid INTEGER NOT NULL DEFAULT 0');
+
+  // SMS আর ভয়েস লগের প্রতিটা সারিতে একটা ক্রমিক সংস্করণ (sheet_rev) — যোগ বা বদল হলেই বাড়ে,
+  // যাতে Google Sheet-এ ঠিক নতুন/বদলানো সারিগুলোই যায়, একটাও বাদ না পড়ে
+  for (const table of ['sms_log', 'voice_log']) {
+    const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    if (!cols.has('updated_at')) db.exec(`ALTER TABLE ${table} ADD COLUMN updated_at TEXT`);
+    if (!cols.has('sheet_rev')) db.exec(`ALTER TABLE ${table} ADD COLUMN sheet_rev INTEGER`);
+    db.exec(`UPDATE ${table} SET sheet_rev = id, updated_at = COALESCE(updated_at, sent_at, created_at) WHERE sheet_rev IS NULL`);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_${table}_rev ON ${table}(site_id, sheet_rev);
+      CREATE INDEX IF NOT EXISTS idx_${table}_rev_all ON ${table}(sheet_rev);
+      CREATE TRIGGER IF NOT EXISTS ${table}_rev_ins AFTER INSERT ON ${table}
+        BEGIN UPDATE ${table} SET updated_at = datetime('now', '+6 hours'),
+          sheet_rev = (SELECT COALESCE(MAX(sheet_rev), 0) + 1 FROM ${table}) WHERE id = NEW.id; END;
+      CREATE TRIGGER IF NOT EXISTS ${table}_rev_upd AFTER UPDATE ON ${table} WHEN NEW.sheet_rev IS OLD.sheet_rev
+        BEGIN UPDATE ${table} SET updated_at = datetime('now', '+6 hours'),
+          sheet_rev = (SELECT COALESCE(MAX(sheet_rev), 0) + 1 FROM ${table}) WHERE id = NEW.id; END;
+    `);
   }
   // আগে থেকে চলা সাইটে প্রথম সিঙ্কের সময় জানা নেই — এই আপডেটের সময় থেকেই গোনা শুরু
   db.prepare('UPDATE sites SET baseline_at = ? WHERE baseline_done = 1 AND baseline_at IS NULL').run(time.now());

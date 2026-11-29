@@ -10,6 +10,9 @@ const mconnex = require('./mconnex');
 const sms = require('./sms');
 const voice = require('./voice');
 const backfill = require('./backfill');
+const sheet = require('./sheet');
+const fs = require('fs');
+const path = require('path');
 const time = require('./time');
 const { esc, layout, siteTabs, statusPill, settingField } = require('./views');
 
@@ -187,6 +190,13 @@ ${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক:
 <div class="row"><form method="post" action="/sites/${s.id}/test-voice" class="row"><input type="text" name="number" placeholder="01XXXXXXXXX" style="max-width:220px" required><button class="btn ghost">টেস্ট কল করুন</button></form>
 <form method="post" action="/sites/${s.id}/voice-balance"><button class="btn ghost">ভয়েস ব্যালেন্স</button></form>
 <form method="post" action="/sites/${s.id}/voice-lists"><button class="btn ghost">Caller ID ও অডিও তালিকা</button></form></div></div>
+<div class="card"><h2>Google Sheet ব্যাকআপ ${s.sheet_enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}</h2>
+<p class="help">সব ডেটা সার্ভারের ডেটাবেসে থাকে; চালু থাকলে প্রায় ৫ মিনিট পর পর তার কপি Google Sheet-এ যায় (কল, SMS, ভয়েস কল — আলাদা ট্যাবে)।${s.sheet_enabled ? '' : ` <a href="/sites/${s.id}/sheet-guide">সেটআপ গাইড →</a>`}</p>
+${s.sheet_last_sync ? `<p>শেষ সিঙ্ক: <b>${esc(s.sheet_last_sync)}</b><br><span class="${String(s.sheet_last_status).startsWith('ত্রুটি') ? '' : 'muted'}" style="${String(s.sheet_last_status).startsWith('ত্রুটি') ? 'color:var(--red)' : ''}">${esc(s.sheet_last_status || '')}</span></p>` : ''}
+${s.sheet_webhook_url ? `<p class="help">এখনো পাঠানো বাকি: <b>${sheet.pending(s.id)}</b>টি সারি</p>` : ''}
+<div class="row"><form method="post" action="/sites/${s.id}/sheet-test"><button class="btn ghost">সংযোগ টেস্ট</button></form>
+<form method="post" action="/sites/${s.id}/sheet-sync"><button class="btn ghost">এখনই সিঙ্ক করুন</button></form>
+<a class="btn ghost" href="/sites/${s.id}/sheet-guide">সেটআপ গাইড</a></div></div>
 <div class="card"><h2>সাম্প্রতিক SMS</h2>${smsTable(recent)}<p><a href="/sites/${s.id}/sms">সব দেখুন →</a></p></div>`;
     render(req, res, s.name, body);
   });
@@ -253,6 +263,60 @@ ${actions ? `<td>${r.status === 'failed' ? `<form method="post" action="/sites/$
     const r = await voice.call(req.site, number);
     flash(req, r.ok ? 'ok' : 'err', r.ok ? `টেস্ট ভয়েস কল পাঠানো হয়েছে ${number}-এ${r.callId != null ? ` (কল ID ${r.callId})` : ''}` : `টেস্ট ভয়েস কল ব্যর্থ: ${r.error}`);
     back(req, res);
+  });
+
+  // ---------- Google Sheet ব্যাকআপ ----------
+  app.post('/sites/:id/sheet-test', loadSite, async (req, res) => {
+    try {
+      const name = await sheet.ping(req.site);
+      flash(req, 'ok', `Google Sheet-এর সাথে সংযোগ ঠিক আছে — "${name}"`);
+    } catch (e) {
+      flash(req, 'err', e.message);
+    }
+    back(req, res);
+  });
+  app.post('/sites/:id/sheet-sync', loadSite, async (req, res) => {
+    const r = await sheet.syncSite(req.site.id, { force: true });
+    if (r.busy) flash(req, 'ok', 'সিঙ্ক আগে থেকেই চলছে');
+    else if (r.error) flash(req, 'err', `সিঙ্ক ব্যর্থ: ${r.error}`);
+    else flash(req, 'ok', `সিঙ্ক হয়েছে — ${r.calls}টি কল, ${r.sms}টি SMS, ${r.voice}টি ভয়েস কলের সারি${sheet.pending(req.site.id) ? `। আরো ${sheet.pending(req.site.id)}টি বাকি, পরের সিঙ্কে যাবে` : ''}`);
+    back(req, res);
+  });
+  app.post('/sites/:id/sheet-resync', loadSite, (req, res) => {
+    sheet.resetCursors(req.site.id);
+    flash(req, 'ok', 'শুরু থেকে সব ডেটা আবার Sheet-এ পাঠানো হবে (যা আগে থেকে আছে, সেগুলো দুবার উঠবে না)');
+    back(req, res, '/sheet-guide');
+  });
+  app.get('/sites/:id/sheet-guide', loadSite, (req, res) => {
+    const s = req.site;
+    let code = '';
+    try {
+      code = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'google-sheet-backup.gs'), 'utf8');
+    } catch {
+      code = '// scripts/google-sheet-backup.gs ফাইলটা পাওয়া যায়নি';
+    }
+    render(
+      req,
+      res,
+      'Google Sheet ব্যাকআপ',
+      `${siteTabs(s, '/settings')}
+<div class="card"><h2>Google Sheet ব্যাকআপ সেটআপ (একবারই করতে হয়)</h2>
+<ol style="line-height:1.9">
+<li>একটা নতুন Google Sheet খুলুন (যেমন নাম দিন "${esc(s.name)} — মিসড কল ব্যাকআপ")।</li>
+<li>Sheet-এর উপরের মেনু থেকে <b>Extensions → Apps Script</b>।</li>
+<li>সেখানে যা লেখা আছে সব মুছে নিচের পুরো কোডটা পেস্ট করুন।</li>
+<li>কোডের <code>SECRET</code>-এর জায়গায় নিজের একটা গোপন কোড লিখুন (যেমন লম্বা এলোমেলো শব্দ) → <b>Save</b>।</li>
+<li><b>Deploy → New deployment</b> → টাইপ <b>Web app</b> → Execute as: <b>Me</b> · Who has access: <b>Anyone</b> → <b>Deploy</b> → Google অনুমতি চাইলে দিন।</li>
+<li>যে <b>Web app URL</b> দেখাবে (<code>https://script.google.com/macros/s/.../exec</code>) সেটা কপি করুন।</li>
+<li>এই প্যানেলের <a href="/sites/${s.id}/settings">সেটিংস → Google Sheet ব্যাকআপ</a>-এ URL আর একই গোপন কোড বসান, "ব্যাকআপ চালু" টিক দিয়ে সেভ করুন।</li>
+<li>সারাংশে "সংযোগ টেস্ট" চাপুন, তারপর "এখনই সিঙ্ক করুন"। Sheet-এ <b>কল</b>, <b>SMS</b> আর <b>ভয়েস কল</b> নামে ট্যাব তৈরি হয়ে ডেটা আসবে।</li>
+</ol>
+<p class="help">আগের সব ডেটা প্রথম কয়েক বারে ধাপে ধাপে যাবে (প্রতিবার সর্বোচ্চ ৫,০০০ সারি)। একই সারি দুবার ওঠে না — বদলালে Sheet-এ সেই সারিটাই হালনাগাদ হয়। কয়েকটা সাইট একই Sheet-এ দিলে "সাইট" কলাম দিয়ে আলাদা করা যায়।</p>
+<div class="row" style="justify-content:space-between;margin:14px 0 6px"><b>স্ক্রিপ্টের কোড</b><button class="btn small" type="button" onclick="navigator.clipboard.writeText(document.getElementById('gs').innerText).then(()=>{this.textContent='কপি হয়েছে ✓'})">কোড কপি করুন</button></div>
+<pre id="gs" style="background:#1d2421;color:#e8ece9;padding:14px;border-radius:8px;overflow:auto;max-height:420px;font-size:13px;line-height:1.5">${esc(code)}</pre></div>
+<div class="card"><h2>শুরু থেকে আবার পাঠানো</h2><p class="help">নতুন Sheet দিলে বা Sheet-এর ট্যাব মুছে ফেললে এটা চাপুন — সব ডেটা আবার প্রথম থেকে যাবে।</p>
+<form method="post" action="/sites/${s.id}/sheet-resync" onsubmit="return confirm('সব ডেটা শুরু থেকে আবার Sheet-এ পাঠাবেন?')"><button class="btn ghost">শুরু থেকে আবার পাঠান</button></form></div>`
+    );
   });
 
   app.post('/sites/:id/sms-balance', loadSite, async (req, res) => {
@@ -678,6 +742,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
       ['SMS কোম্পানি', ['sms_provider', 'sms_api_url', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
       ['SMS-এর লেখা', ['sms_template']],
+      ['Google Sheet ব্যাকআপ', ['sheet_enabled', 'sheet_webhook_url', 'sheet_secret']],
       ['ভয়েস কল', ['voice_enabled', 'voice_api_url', 'voice_api_token', 'voice_caller_id', 'voice_audio_id', 'voice_delay_minutes', 'voice_cooldown_days', 'voice_max_per_run']],
     ];
     const byKey = Object.fromEntries(dbm.SITE_SETTINGS.map((x) => [x.key, x]));
@@ -755,6 +820,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT) || 3100;
   createApp().listen(port, () => console.log(`প্যানেল চলছে: http://localhost:${port}`));
   engine.start();
+  sheet.start();
   // প্রতিদিনের ডেটাবেস ব্যাকআপ (data/backups/)
   const backup = () => dbm.backupIfDue().then((f) => f && console.log(`ব্যাকআপ: ${f}`)).catch((e) => console.error('ব্যাকআপ ব্যর্থ:', e.message));
   setTimeout(backup, 60 * 1000);
