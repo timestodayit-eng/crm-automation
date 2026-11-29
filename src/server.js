@@ -9,6 +9,7 @@ const engine = require('./engine');
 const mconnex = require('./mconnex');
 const sms = require('./sms');
 const voice = require('./voice');
+const backfill = require('./backfill');
 const time = require('./time');
 const { esc, layout, siteTabs, statusPill, settingField } = require('./views');
 
@@ -307,7 +308,8 @@ ${actions ? `<td>${r.status === 'failed' ? `<form method="post" action="/sites/$
 <div class="card"><form class="row" method="get"><input type="hidden" name="view" value="${view}">
 <input type="date" name="date" value="${date}" style="max-width:180px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px">
 <input type="search" name="q" value="${esc(q)}" placeholder="নাম্বার দিয়ে খুঁজুন" style="max-width:220px"><button class="btn ghost">দেখুন</button></form>
-<div class="row" style="margin-top:12px">${tab('missed', 'মিসড কল')}${tab('answered', 'রিসিভ হওয়া')}${tab('all', 'সব কল')}</div></div>
+<div class="row" style="margin-top:12px">${tab('missed', 'মিসড কল')}${tab('answered', 'রিসিভ হওয়া')}${tab('all', 'সব কল')}
+<a class="btn small ghost" href="/sites/${s.id}/calls.csv?from=${date}&to=${date}&view=${view}">এই দিনের CSV ডাউনলোড</a></div></div>
 <div class="card"><h2>${esc(date)} — ${rows.length}টি কল, ${unique} জন আলাদা কলার</h2>
 <p class="help">mConnex থেকে বট যতবার কল টেনেছে, সব এখানে জমা হয়। সিস্টেম চালুর আগের পুরনো কলও দেখাবে, তবে সেগুলোতে SMS যায় না।</p>
 <div class="scroll"><table><tr><th>সময়</th><th>কলার</th><th>কোন নাম্বারে</th><th>অবস্থা</th><th>সময় (সেকেন্ড)</th><th>এজেন্ট</th><th>SMS</th></tr>
@@ -321,8 +323,89 @@ ${
 <td>${r.sms_status ? statusPill(r.sms_status) : '—'}</td></tr>`
     )
     .join('') || '<tr><td colspan="7" class="muted">এই দিনে কোনো কল নেই। সারাংশ ট্যাব থেকে "এখনই কল চেক করুন" চাপুন।</td></tr>'
-}</table></div><p class="help">সর্বোচ্চ ৫০০টি দেখানো হচ্ছে।</p></div>`
+}</table></div><p class="help">সর্বোচ্চ ৫০০টি দেখানো হচ্ছে।</p></div>
+${archiveCard(s, date)}`
     );
+  });
+
+  // ---------- জমা থাকা কলের ডেটাবেস আর পুরনো কল আনা ----------
+  function archiveCard(s, selected) {
+    const total = db.prepare('SELECT COUNT(*) c, MIN(call_date) first, MAX(call_date) last FROM calls WHERE site_id = ?').get(s.id);
+    const missedTotal = db.prepare("SELECT COUNT(*) c FROM calls WHERE site_id = ? AND UPPER(status) = 'MISSED CALL'").get(s.id).c;
+    const days = db
+      .prepare(
+        `SELECT substr(call_date, 1, 10) day, COUNT(*) total, SUM(UPPER(status) = 'MISSED CALL') missed, COUNT(DISTINCT caller) callers
+         FROM calls WHERE site_id = ? GROUP BY day ORDER BY day DESC LIMIT 120`
+      )
+      .all(s.id);
+    const job = backfill.status(s.id);
+    const lastDay = backfill.safeEnd(s).slice(0, 10);
+    const jobBox = job
+      ? `<div class="${job.running ? 'warn' : 'flash ok'}" style="margin-bottom:12px">${
+          job.running
+            ? `পুরনো কল আনা চলছে: ${job.doneDays}/${job.totalDays} দিন শেষ${job.current ? ` (এখন ${esc(job.current)})` : ''}, ${job.added}টি নতুন কল জমা হয়েছে। mConnex ধীর, তাই প্রতিটা দিনে কয়েক মিনিট লাগতে পারে — পেজ রিফ্রেশ করে দেখুন।`
+            : `শেষ বার (${esc(job.from)} থেকে ${esc(job.to)}): ${job.doneDays}/${job.totalDays} দিন, ${job.seen}টি কল দেখা, ${job.added}টি নতুন জমা${job.cancelled ? ' — বাতিল করা হয়েছিল' : ''}${job.errors.length ? `। সমস্যা: ${esc(job.errors.slice(0, 3).join(' / '))}` : ''}`
+        }</div>${job.running ? `<form method="post" action="/sites/${s.id}/backfill/cancel" style="margin-bottom:12px"><button class="btn small ghost">বাতিল করুন</button></form>` : ''}`
+      : '';
+    return `<div class="card"><h2>জমা থাকা কলের ডেটাবেস</h2>
+<p>মোট <b>${total.c}</b>টি কল জমা আছে (তার মধ্যে <b>${missedTotal}</b>টি মিসড কল)${total.first ? `, ${esc(total.first.slice(0, 10))} থেকে ${esc(total.last.slice(0, 10))} পর্যন্ত` : ''}। সব কল সার্ভারের ডেটাবেসে (<code>data/app.db</code>) স্থায়ীভাবে থাকে — কিছু মুছে যায় না।</p>
+<div class="row" style="margin-bottom:14px"><a class="btn small ghost" href="/sites/${s.id}/calls.csv">সব কলের CSV ডাউনলোড</a>
+<a class="btn small ghost" href="/sites/${s.id}/calls.csv?view=missed">সব মিসড কলের CSV</a></div>
+<h2 style="margin-top:8px">পুরনো কল mConnex থেকে আনুন</h2>
+<p class="help">সিস্টেম চালুর আগের দিনগুলোর কলও mConnex থেকে এনে এখানে জমা রাখা যায়। এগুলো শুধু রেকর্ড হয় — কখনো SMS বা ভয়েস কল যায় না। ${esc(lastDay)}-এর পরের কল বট নিয়মিত নিজেই টানছে। একবারে সর্বোচ্চ ১২০ দিন।</p>
+${jobBox}
+${job && job.running ? '' : `<form method="post" action="/sites/${s.id}/backfill" class="row">
+<label class="row" style="gap:6px">থেকে <input type="date" name="from" required max="${esc(lastDay)}" style="max-width:170px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px"></label>
+<label class="row" style="gap:6px">পর্যন্ত <input type="date" name="to" required value="${esc(lastDay)}" max="${esc(lastDay)}" style="max-width:170px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px"></label>
+<button class="btn">পুরনো কল আনুন</button></form>`}
+${
+  days.length
+    ? `<h2 style="margin-top:22px">দিন অনুযায়ী</h2><div class="scroll"><table><tr><th>তারিখ</th><th>মোট কল</th><th>মিসড কল</th><th>আলাদা কলার</th><th></th></tr>${days
+        .map(
+          (d) => `<tr${d.day === selected ? ' style="background:var(--accent-soft)"' : ''}><td class="nowrap"><a href="/sites/${s.id}/calls?date=${d.day}">${esc(d.day)}</a></td><td>${d.total}</td><td>${d.missed}</td><td>${d.callers}</td>
+<td><a class="btn small ghost" href="/sites/${s.id}/calls.csv?from=${d.day}&to=${d.day}">CSV</a></td></tr>`
+        )
+        .join('')}</table></div>`
+    : ''
+}</div>`;
+  }
+
+  app.post('/sites/:id/backfill', loadSite, (req, res) => {
+    const r = backfill.start(req.site.id, String(req.body.from || ''), String(req.body.to || ''));
+    flash(req, r.error ? 'err' : 'ok', r.error || `পুরনো কল আনা শুরু হয়েছে: ${r.from} থেকে ${r.to} (${r.days} দিন)। পেছনে চলবে — মাঝে মাঝে পেজ রিফ্রেশ করে দেখুন।`);
+    back(req, res, '/calls');
+  });
+  app.post('/sites/:id/backfill/cancel', loadSite, (req, res) => {
+    backfill.cancel(req.site.id);
+    flash(req, 'ok', 'বাতিল করা হচ্ছে — এখনকার দিনটা শেষ হলে থামবে');
+    back(req, res, '/calls');
+  });
+
+  // CSV — Excel-এ বাংলা ঠিকমতো দেখাতে শুরুতে BOM
+  app.get('/sites/:id/calls.csv', loadSite, (req, res) => {
+    const s = req.site;
+    const okDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+    const from = okDay(req.query.from) ? `${req.query.from} 00:00:00` : '0000';
+    const to = okDay(req.query.to) ? `${req.query.to} 23:59:59` : '9999';
+    const view = req.query.view;
+    const cond = view === 'missed' ? "AND UPPER(k.status) = 'MISSED CALL'" : view === 'answered' ? "AND UPPER(k.status) = 'ANSWERED'" : '';
+    const rows = db
+      .prepare(
+        `SELECT k.call_date, k.caller, k.called, k.status, k.total_duration, k.answered_duration, k.linked_id, a.name agent_name, a.number agent_number
+         FROM calls k LEFT JOIN callers c ON c.site_id = k.site_id AND c.number = k.caller LEFT JOIN agents a ON a.id = c.agent_id
+         WHERE k.site_id = ? AND k.call_date >= ? AND k.call_date <= ? ${cond} ORDER BY k.call_date`
+      )
+      .all(s.id, from, to);
+    const cell = (v) => {
+      const t = String(v ?? '');
+      return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+    };
+    const lines = [['তারিখ ও সময়', 'কলার', 'কোন নাম্বারে', 'অবস্থা', 'মোট সময় (সেকেন্ড)', 'কথা (সেকেন্ড)', 'এজেন্ট', 'এজেন্টের নাম্বার', 'mConnex ID'].join(',')];
+    for (const r of rows) lines.push([r.call_date, r.caller, r.called, r.status, r.total_duration, r.answered_duration, r.agent_name, r.agent_number, r.linked_id].map(cell).join(','));
+    const name = `calls-${s.id}-${req.query.from || 'all'}${req.query.to && req.query.to !== req.query.from ? `-to-${req.query.to}` : ''}${view ? `-${view}` : ''}.csv`.replace(/[^\w.-]/g, '');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.send('\ufeff' + lines.join('\r\n'));
   });
 
   // ---------- এজেন্ট ----------
@@ -672,6 +755,10 @@ if (require.main === module) {
   const port = Number(process.env.PORT) || 3100;
   createApp().listen(port, () => console.log(`প্যানেল চলছে: http://localhost:${port}`));
   engine.start();
+  // প্রতিদিনের ডেটাবেস ব্যাকআপ (data/backups/)
+  const backup = () => dbm.backupIfDue().then((f) => f && console.log(`ব্যাকআপ: ${f}`)).catch((e) => console.error('ব্যাকআপ ব্যর্থ:', e.message));
+  setTimeout(backup, 60 * 1000);
+  setInterval(backup, 60 * 60 * 1000);
 }
 
 module.exports = { createApp };

@@ -186,6 +186,23 @@ function init(dbPath) {
   return db;
 }
 
+// দিনে একবার পুরো ডেটাবেসের কপি data/backups/-এ রাখে, সর্বশেষ ১৪টা রাখে
+async function backupIfDue(dir) {
+  if (!db || db.name === ':memory:') return null;
+  const folder = dir || path.join(path.dirname(path.resolve(db.name)), 'backups');
+  fs.mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, `app-${time.now().slice(0, 10)}.db`);
+  if (fs.existsSync(file)) return null;
+  await db.backup(file);
+  const old = fs
+    .readdirSync(folder)
+    .filter((f) => /^app-\d{4}-\d{2}-\d{2}\.db$/.test(f))
+    .sort()
+    .slice(0, -14);
+  for (const f of old) fs.unlinkSync(path.join(folder, f));
+  return file;
+}
+
 function get() {
   if (!db) throw new Error('DB not initialised');
   return db;
@@ -199,4 +216,4 @@ function logEvent(siteId, level, message) {
   get().prepare('DELETE FROM events WHERE id <= (SELECT MAX(id) - 2000 FROM events)').run();
 }
 
-module.exports = { init, get, logEvent, SITE_SETTINGS, DEFAULT_TEMPLATE };
+module.exports = { init, get, logEvent, backupIfDue, SITE_SETTINGS, DEFAULT_TEMPLATE };

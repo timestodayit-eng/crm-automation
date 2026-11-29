@@ -494,6 +494,28 @@ async function main() {
   ok(!db.prepare("SELECT 1 FROM voice_log WHERE caller = '01780000006'").get(), 'ভয়েস কল বন্ধ থাকলে লাইনে ওঠে না');
   db.prepare('UPDATE sites SET voice_enabled = 1 WHERE id = ?').run(siteId);
 
+  console.log('\n৯খ. পুরনো কল ডেটাবেসে আনা');
+  const backfillMod = require('../src/backfill');
+  const dayAgo = (n) => time.daysAgo(n).slice(0, 10);
+  for (let i = 0; i < 6; i++) mock.rows.push(call(`0179000000${i}`, i % 2 ? 'ANSWERED' : 'MISSED CALL', 3 * 24 * 60 + i * 30)); // ৩ দিন আগের
+  for (let i = 0; i < 4; i++) mock.rows.push(call(`0179100000${i}`, 'MISSED CALL', 5 * 24 * 60 + i * 30)); // ৫ দিন আগের
+  db.prepare('UPDATE sites SET baseline_at = ? WHERE id = ?').run(time.minutesAgo(60), siteId);
+  const smsBeforeBf = softSent.length + smsSent.length;
+  const vBeforeBf = db.prepare('SELECT COUNT(*) c FROM voice_log').get().c;
+  const bf = backfillMod.start(siteId, dayAgo(6), time.now().slice(0, 10), { pauseMs: [5, 10] });
+  ok(bf.started && bf.to === dayAgo(1), `আজকের দিন বাদ দিয়ে গতকাল পর্যন্ত আনছে (${bf.from} → ${bf.to}, ${bf.days} দিন)`);
+  ok(backfillMod.start(siteId, dayAgo(3), dayAgo(2)).error, 'একসাথে দুবার চালানো যায় না');
+  while (backfillMod.status(siteId).running) await new Promise((r) => setTimeout(r, 50));
+  const bst = backfillMod.status(siteId);
+  ok(bst.doneDays === bst.totalDays && bst.added === 10 && !bst.errors.length, `সব দিন শেষ, ১০টি পুরনো কল জমা হয়েছে (${bst.added})`);
+  ok(db.prepare("SELECT COUNT(*) c FROM calls WHERE caller LIKE '0179%'").get().c === 10, 'পুরনো কলগুলো ডেটাবেসে আছে');
+  ok(softSent.length + smsSent.length === smsBeforeBf && db.prepare('SELECT COUNT(*) c FROM voice_log').get().c === vBeforeBf, 'পুরনো কলে কোনো SMS বা ভয়েস কল যায়নি');
+  ok(!db.prepare("SELECT 1 FROM sms_log WHERE caller LIKE '0179%'").get() && !db.prepare("SELECT 1 FROM callers WHERE number LIKE '0179%'").get(), 'পুরনো কলারদের SMS লাইনে বা এজেন্ট ভাগে তোলা হয়নি');
+  const again = backfillMod.start(siteId, dayAgo(6), dayAgo(1), { pauseMs: [5, 10] });
+  while (backfillMod.status(siteId).running) await new Promise((r) => setTimeout(r, 50));
+  ok(again.started && backfillMod.status(siteId).added === 0, 'আবার চালালে একই কল দুবার জমা হয় না');
+  ok(/পরের কল বট নিয়মিত/.test(backfillMod.start(siteId, time.now().slice(0, 10), time.now().slice(0, 10)).error || ''), 'আজকের কল আনতে দেয় না (বট নিজেই টানছে)');
+
   console.log('\n১০. প্যানেল');
   const { createApp } = require('../src/server');
   const app = createApp();
@@ -537,6 +559,14 @@ async function main() {
   const sumHtml = await (await req(`/sites/${siteId}`)).text();
   ok(sumHtml.includes('আজ ভয়েস কল গেছে') && !sumHtml.includes('VTOKEN'), 'সারাংশে ভয়েস কলের হিসাব দেখায়, Token দেখায় না');
   ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes('VTOKEN'), 'সেটিংস পেজে ভয়েস Token দেখা যায় না');
+  const archHtml = await (await req(`/sites/${siteId}/calls?date=${time.daysAgo(3).slice(0, 10)}`)).text();
+  ok(archHtml.includes('জমা থাকা কলের ডেটাবেস') && archHtml.includes('01790000000') && archHtml.includes('দিন অনুযায়ী'), 'মিসড কল ট্যাবে পুরনো দিনের কল আর দিন অনুযায়ী হিসাব দেখায়');
+  const csvRes = await req(`/sites/${siteId}/calls.csv?view=missed`);
+  const csvBuf = Buffer.from(await csvRes.arrayBuffer());
+  const csv = csvBuf.toString('utf8');
+  ok(/text\/csv/.test(csvRes.headers.get('content-type')) && csvBuf[0] === 0xef && csvBuf[1] === 0xbb && csvBuf[2] === 0xbf && csv.includes('তারিখ ও সময়') && csv.includes('01791000000') && !csv.includes('ANSWERED'), 'মিসড কলের CSV ডাউনলোড হয় (বাংলা শিরোনাম, শুধু মিসড কল)');
+  const bfBad = await req(`/sites/${siteId}/backfill`, { from: '', to: '' });
+  ok((await (await req(bfBad.headers.get('location'))).text()).includes('শুরু আর শেষের তারিখ দিন'), 'তারিখ ছাড়া পুরনো কল আনা শুরু হয় না');
   const callsHtml = await (await req(`/sites/${siteId}/calls`)).text();
   ok(callsHtml.includes('01810000001') && callsHtml.includes('মিসড কল'), 'মিসড কল ট্যাবে আজকের মিসড কলের নাম্বার দেখা যাচ্ছে');
   for (const p of ['', '/calls?view=all', '/calls?view=answered&q=0181', '/agents', '/callers', '/sms', '/sms?status=sent', '/events', '/settings']) {
