@@ -156,6 +156,41 @@ async function lists(site) {
   return { ok: true, callers, audios };
 }
 
+// পুরো তালিকা (প্যানেলের অডিও পেজের জন্য)
+async function listAll(site) {
+  const [c, a] = await Promise.all([getJson(site, '/callers?per_page=100'), getJson(site, '/audio?per_page=100')]);
+  if (!c.ok) return c;
+  if (!a.ok) return a;
+  return { ok: true, callers: c.body.data || [], audios: a.body.data || [] };
+}
+
+// নতুন অডিও আপলোড (MP3/WAV, সর্বোচ্চ ১০ MB) — Softcents অনুমোদন দিলে কলে ব্যবহার করা যায়
+async function uploadAudio(site, { name, buffer, filename, mimetype }) {
+  if (!site.voice_api_token) return { ok: false, error: 'ভয়েস API Token সেটিংসে দেওয়া নেই' };
+  const form = new FormData();
+  form.append('name', name);
+  form.append('type', 'upload');
+  form.append('file', new Blob([buffer], { type: mimetype || 'audio/mpeg' }), filename);
+  try {
+    const res = await fetch(`${baseUrl(site)}/audio`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${site.voice_api_token}`, Accept: 'application/json' },
+      body: form,
+      signal: AbortSignal.timeout(120000),
+    });
+    const { text, body } = await readJson(res);
+    if (res.ok && body && body.status !== 'error') {
+      const d = body.data || {};
+      return { ok: true, id: d.id, approval: d.approval || d.status || '' };
+    }
+    const msg = body && body.errors ? Object.values(body.errors).flat().join(' ') : '';
+    const e = explain(res, text, body).error;
+    return { ok: false, error: msg ? `${e} — ${msg}` : e };
+  } catch (e) {
+    return { ok: false, error: `ভয়েস সার্ভারে পৌঁছানো যায়নি: ${e.cause?.code || e.message}` };
+  }
+}
+
 // সাম্প্রতিক কলের অবস্থা (ধরেছে/ধরেনি) — id → { status, duration }
 async function recentStatuses(site) {
   const r = await getJson(site, '/calls?per_page=100');
@@ -169,4 +204,4 @@ async function recentStatuses(site) {
   return { ok: true, map };
 }
 
-module.exports = { call, balance, lists, recentStatuses, missingConfig, baseUrl, CALL_STATUS, FINAL_STATUS };
+module.exports = { call, balance, lists, listAll, uploadAudio, recentStatuses, missingConfig, baseUrl, CALL_STATUS, FINAL_STATUS };

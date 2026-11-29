@@ -12,6 +12,7 @@ const voice = require('./voice');
 const backfill = require('./backfill');
 const sheet = require('./sheet');
 const fs = require('fs');
+const multer = require('multer');
 const path = require('path');
 const time = require('./time');
 const { esc, layout, siteTabs, statusPill, settingField } = require('./views');
@@ -189,7 +190,7 @@ ${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক:
 <p class="help">API: <code>${esc(voice.baseUrl(s))}/calls</code> · Caller ID: <b>${esc(s.voice_caller_id || '—')}</b> · অডিও ID: <b>${esc(s.voice_audio_id || '—')}</b>। টেস্ট কল টেস্ট মোড চালু থাকলেও আসল কল করে।${s.voice_enabled ? '' : ' চালু করতে সেটিংস → ভয়েস কল।'}</p>
 <div class="row"><form method="post" action="/sites/${s.id}/test-voice" class="row"><input type="text" name="number" placeholder="01XXXXXXXXX" style="max-width:220px" required><button class="btn ghost">টেস্ট কল করুন</button></form>
 <form method="post" action="/sites/${s.id}/voice-balance"><button class="btn ghost">ভয়েস ব্যালেন্স</button></form>
-<form method="post" action="/sites/${s.id}/voice-lists"><button class="btn ghost">Caller ID ও অডিও তালিকা</button></form></div></div>
+<a class="btn" href="/sites/${s.id}/voice-audio">অডিও আপলোড ও বাছাই</a></div></div>
 <div class="card"><h2>Google Sheet ব্যাকআপ ${s.sheet_enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}</h2>
 <p class="help">সব ডেটা সার্ভারের ডেটাবেসে থাকে; চালু থাকলে প্রায় ৫ মিনিট পর পর তার কপি Google Sheet-এ যায় (কল, SMS, ভয়েস কল — আলাদা ট্যাবে)।${s.sheet_enabled ? '' : ` <a href="/sites/${s.id}/sheet-guide">সেটআপ গাইড →</a>`}</p>
 ${s.sheet_last_sync ? `<p>শেষ সিঙ্ক: <b>${esc(s.sheet_last_sync)}</b><br><span class="${String(s.sheet_last_status).startsWith('ত্রুটি') ? '' : 'muted'}" style="${String(s.sheet_last_status).startsWith('ত্রুটি') ? 'color:var(--red)' : ''}">${esc(s.sheet_last_status || '')}</span></p>` : ''}
@@ -252,6 +253,81 @@ ${actions ? `<td>${r.status === 'failed' ? `<form method="post" action="/sites/$
     else
       flash(req, 'ok', `Caller ID — ${r.callers.join(' · ') || 'কোনোটা নেই'}  |  অডিও ID — ${r.audios.join(' · ') || 'কোনোটা নেই'}। সেটিংস → ভয়েস কল-এ এই সংখ্যাগুলো বসান।`);
     back(req, res);
+  });
+
+  // ---------- অডিও ও Caller ID (Softcents ভয়েস) ----------
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    fileFilter: (req, file, cb) => cb(null, /\.(mp3|wav)$/i.test(file.originalname || '')),
+  });
+  const APPROVAL = { approved: ['অনুমোদিত', 'green'], pending: ['অনুমোদনের অপেক্ষায়', 'amber'], rejected: ['বাতিল', 'red'] };
+  app.get('/sites/:id/voice-audio', loadSite, async (req, res) => {
+    const s = req.site;
+    const r = s.voice_api_token ? await voice.listAll(s) : { ok: false, error: 'আগে সেটিংস → ভয়েস কল-এ API Token দিয়ে সেভ করুন' };
+    const pill = (a) => {
+      const [l, c] = APPROVAL[a] || [a || '—', 'gray'];
+      return `<span class="pill ${c}">${esc(l)}</span>`;
+    };
+    const audios = r.ok
+      ? r.audios.length
+        ? `<div class="scroll"><table><tr><th>ID</th><th>নাম</th><th>ধরন</th><th>দৈর্ঘ্য</th><th>অবস্থা</th><th></th></tr>${r.audios
+            .map(
+              (a) => `<tr${String(a.id) === String(s.voice_audio_id) ? ' style="background:var(--accent-soft)"' : ''}><td>${esc(a.id)}</td><td>${esc(a.name)}</td><td>${a.type === 'tts' ? 'লেখা থেকে (TTS)' : 'আপলোড'}</td>
+<td>${a.duration ? `${esc(a.duration)} সেকেন্ড` : '—'}</td><td>${pill(a.approval)}${a.conversion_status && a.conversion_status !== 'completed' ? `<div class="help">রূপান্তর: ${esc(a.conversion_status)}</div>` : ''}</td>
+<td>${String(a.id) === String(s.voice_audio_id) ? '<b>ব্যবহার হচ্ছে</b>' : a.approval === 'approved' ? `<form method="post" action="/sites/${s.id}/voice-use"><input type="hidden" name="kind" value="audio"><input type="hidden" name="id" value="${esc(a.id)}"><button class="btn small">এটা ব্যবহার করুন</button></form>` : '<span class="help">অনুমোদনের পরে ব্যবহার করা যাবে</span>'}</td></tr>`
+            )
+            .join('')}</table></div>`
+        : '<p class="muted">এখনো কোনো অডিও নেই — উপরে আপলোড করুন।</p>'
+      : `<div class="flash err">${esc(r.error)}</div>`;
+    const callers = r.ok
+      ? r.callers.length
+        ? `<div class="scroll"><table><tr><th>ID</th><th>নাম্বার</th><th>অবস্থা</th><th></th></tr>${r.callers
+            .map(
+              (c) => `<tr${String(c.id) === String(s.voice_caller_id) ? ' style="background:var(--accent-soft)"' : ''}><td>${esc(c.id)}</td><td>${esc(c.caller_number)}</td><td>${c.enabled === false ? '<span class="pill gray">বন্ধ</span>' : '<span class="pill green">চালু</span>'}</td>
+<td>${String(c.id) === String(s.voice_caller_id) ? '<b>ব্যবহার হচ্ছে</b>' : c.enabled === false ? '' : `<form method="post" action="/sites/${s.id}/voice-use"><input type="hidden" name="kind" value="caller"><input type="hidden" name="id" value="${esc(c.id)}"><button class="btn small">এটা ব্যবহার করুন</button></form>`}</td></tr>`
+            )
+            .join('')}</table></div>`
+        : '<p class="muted">অ্যাকাউন্টে কোনো Caller ID নেই — Softcents-কে জানান।</p>'
+      : '';
+    render(
+      req,
+      res,
+      'অডিও ও Caller ID',
+      `${siteTabs(s, '/voice')}
+<div class="card"><h2>নতুন অডিও আপলোড করুন</h2>
+<p class="help">মিসড কলারদের যে বার্তা শোনাতে চান, সেটা রেকর্ড করে MP3 বা WAV ফাইল হিসেবে দিন (সর্বোচ্চ ১০ MB)। Softcents ফাইলটা ফোন-কলের মানে রূপান্তর করে, তারপর অনুমোদন দেয় — অনুমোদিত হলে নিচের তালিকায় "এটা ব্যবহার করুন" বোতাম আসবে। কিছুক্ষণ পরে এই পেজ রিফ্রেশ করে দেখুন।</p>
+<form method="post" action="/sites/${s.id}/voice-audio" enctype="multipart/form-data" class="row">
+<input type="text" name="name" placeholder="অডিওর নাম, যেমন: মিসড কল — দুঃখপ্রকাশ" required style="max-width:320px">
+<input type="file" name="file" accept=".mp3,.wav,audio/mpeg,audio/wav" required>
+<button class="btn">আপলোড করুন</button></form></div>
+<div class="card"><h2>অডিও তালিকা</h2><p class="help">এখন ব্যবহার হচ্ছে: অডিও ID <b>${esc(s.voice_audio_id || '—')}</b></p>${audios}</div>
+${callers ? `<div class="card"><h2>Caller ID (কোন নাম্বার থেকে কল যাবে)</h2><p class="help">এখন ব্যবহার হচ্ছে: Caller ID <b>${esc(s.voice_caller_id || '—')}</b></p>${callers}</div>` : ''}`
+    );
+  });
+  app.post('/sites/:id/voice-audio', loadSite, (req, res, next) => {
+    upload.single('file')(req, res, async (err) => {
+      if (err) {
+        flash(req, 'err', err.code === 'LIMIT_FILE_SIZE' ? 'ফাইলটা ১০ MB-এর বেশি — ছোট করে আবার দিন' : `আপলোড হয়নি: ${err.message}`);
+        return back(req, res, '/voice-audio');
+      }
+      if (!req.file) {
+        flash(req, 'err', 'MP3 বা WAV ফাইল বেছে নিন');
+        return back(req, res, '/voice-audio');
+      }
+      const name = String(req.body.name || '').trim().slice(0, 100) || req.file.originalname;
+      const r = await voice.uploadAudio(req.site, { name, buffer: req.file.buffer, filename: req.file.originalname, mimetype: req.file.mimetype });
+      flash(req, r.ok ? 'ok' : 'err', r.ok ? `"${name}" আপলোড হয়েছে${r.id != null ? ` (অডিও ID ${r.id})` : ''} — Softcents অনুমোদন দিলে তালিকা থেকে "এটা ব্যবহার করুন" চাপুন` : `আপলোড হয়নি: ${r.error}`);
+      back(req, res, '/voice-audio');
+    });
+  });
+  app.post('/sites/:id/voice-use', loadSite, (req, res) => {
+    const id = String(req.body.id || '').trim();
+    if (!/^\d+$/.test(id)) return back(req, res, '/voice-audio');
+    const col = req.body.kind === 'caller' ? 'voice_caller_id' : 'voice_audio_id';
+    db.prepare(`UPDATE sites SET ${col} = ? WHERE id = ?`).run(id, req.site.id);
+    flash(req, 'ok', req.body.kind === 'caller' ? `Caller ID ${id} বেছে নেওয়া হয়েছে` : `অডিও ID ${id} বেছে নেওয়া হয়েছে — এখন থেকে ভয়েস কলে এটাই বাজবে`);
+    back(req, res, '/voice-audio');
   });
 
   app.post('/sites/:id/test-voice', loadSite, async (req, res) => {
@@ -656,6 +732,7 @@ ${c.agent_id && !c.agent_active ? '<div class="help" style="color:var(--amber)">
       'ভয়েস কল',
       `${siteTabs(s, '/voice')}
 ${s.voice_enabled ? '' : '<div class="warn">অটোমেটিক ভয়েস কল এখন বন্ধ — চালু করতে সেটিংস → ভয়েস কল।</div>'}
+<div class="card row" style="justify-content:space-between"><span>কলে যে অডিও বাজবে সেটা আপলোড করা, অনুমোদন দেখা আর বেছে নেওয়া:</span><a class="btn" href="/sites/${s.id}/voice-audio">অডিও আপলোড ও বাছাই →</a></div>
 <div class="card"><div class="row" style="justify-content:space-between"><div class="row">${f
         .map(([k, l]) => `<a class="btn small ${status === k ? '' : 'ghost'}" href="/sites/${s.id}/voice${k ? `?status=${k}` : ''}">${l}</a>`)
         .join('')}</div>

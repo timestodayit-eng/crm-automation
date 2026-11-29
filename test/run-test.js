@@ -114,7 +114,7 @@ async function main() {
 
   // নকল Softcents ভয়েস (vsms): Bearer token, POST /api/calls, GET /api/calls, /account/balance, /callers, /audio
   const voiceSent = [];
-  const voiceMock = { fail: null, history: new Map() };
+  const voiceMock = { fail: null, history: new Map(), audios: [{ id: 12, name: 'Missed call sorry', duration: 18, type: 'upload', approval: 'approved', conversion_status: 'completed' }] };
   const voiceSrv = await listen((req, res) => {
     const url = new URL(req.url, 'http://x');
     let body = '';
@@ -140,7 +140,14 @@ async function main() {
       }
       if (url.pathname === '/api/account/balance') return send(200, { status: 'success', code: 1002, data: { balance: 1500.5, pulse_rate: 0.45, pulse_duration: 30 } });
       if (url.pathname === '/api/callers') return send(200, { status: 'success', data: [{ id: 1, caller_number: '09617510210', enabled: true }] });
-      if (url.pathname === '/api/audio') return send(200, { status: 'success', data: [{ id: 12, name: 'Missed call sorry', duration: 18, approval: 'approved' }] });
+      if (url.pathname === '/api/audio' && req.method === 'POST') {
+        const ok = /multipart\/form-data/.test(req.headers['content-type'] || '') && /name="type"\r\n\r\nupload/.test(body) && /filename="[^"]+\.mp3"/.test(body) && body.includes('FAKE-MP3');
+        if (!ok) return send(422, { status: 'error', code: 2004, message: 'Validation failed', errors: { file: ['The file field is required.'] } });
+        const nm = /name="name"\r\n\r\n([^\r]*)/.exec(body)[1];
+        voiceMock.audios.push({ id: 13, name: nm, duration: 0, type: 'upload', approval: 'pending', conversion_status: 'processing' });
+        return send(201, { status: 'success', data: { id: 13, name: nm, approval: 'pending' } });
+      }
+      if (url.pathname === '/api/audio') return send(200, { status: 'success', data: voiceMock.audios });
       send(404, { status: 'error', message: 'not found' });
     });
   });
@@ -650,6 +657,24 @@ async function main() {
   ok(voiceHtml.includes('01780000001') && voiceHtml.includes('ধরেছে, শুনেছে'), 'ভয়েস কল ট্যাবে কল আর ফলাফল দেখা যাচ্ছে');
   const tv = await req(`/sites/${siteId}/test-voice`, { number: '01780000099' });
   ok((await (await req(tv.headers.get('location'))).text()).includes('টেস্ট ভয়েস কল পাঠানো হয়েছে'), 'প্যানেলের "টেস্ট কল করুন" কাজ করছে');
+  // অডিও আপলোড ও বাছাই
+  const audioPage = await (await req(`/sites/${siteId}/voice-audio`)).text();
+  ok(audioPage.includes('Missed call sorry') && audioPage.includes('09617510210') && audioPage.includes('ব্যবহার হচ্ছে'), 'অডিও পেজে অডিও আর Caller ID-র তালিকা, বর্তমানটা চিহ্নিত');
+  const fd = new FormData();
+  fd.append('name', 'মিসড কল দুঃখপ্রকাশ');
+  fd.append('file', new Blob([Buffer.from('FAKE-MP3-DATA')], { type: 'audio/mpeg' }), 'sorry.mp3');
+  const up = await fetch(`${base}/sites/${siteId}/voice-audio`, { method: 'POST', body: fd, headers: { cookie }, redirect: 'manual' });
+  const upPage = await (await req(up.headers.get('location'))).text();
+  ok(upPage.includes('আপলোড হয়েছে') && upPage.includes('অনুমোদনের অপেক্ষায়') && voiceMock.audios.length === 2, 'প্যানেল থেকে অডিও আপলোড হয়, Softcents-এ যায়, "অনুমোদনের অপেক্ষায়" দেখায়');
+  const fd2 = new FormData();
+  fd2.append('name', 'x');
+  fd2.append('file', new Blob([Buffer.from('nope')]), 'notes.txt');
+  const up2 = await fetch(`${base}/sites/${siteId}/voice-audio`, { method: 'POST', body: fd2, headers: { cookie }, redirect: 'manual' });
+  ok((await (await req(up2.headers.get('location'))).text()).includes('MP3 বা WAV ফাইল বেছে নিন'), 'MP3/WAV ছাড়া অন্য ফাইল নেয় না');
+  voiceMock.audios[1].approval = 'approved';
+  await req(`/sites/${siteId}/voice-use`, { kind: 'audio', id: '13' });
+  ok(db.prepare('SELECT voice_audio_id FROM sites WHERE id = ?').get(siteId).voice_audio_id === '13', '"এটা ব্যবহার করুন" চাপলে সেই অডিও বসে যায়');
+  await req(`/sites/${siteId}/voice-use`, { kind: 'audio', id: '12' });
   const vl = await req(`/sites/${siteId}/voice-lists`, { x: '1' });
   ok((await (await req(vl.headers.get('location'))).text()).includes('09617510210'), 'প্যানেলে Caller ID ও অডিও তালিকা দেখায়');
   const sumHtml = await (await req(`/sites/${siteId}`)).text();
