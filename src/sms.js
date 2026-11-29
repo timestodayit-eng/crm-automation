@@ -102,9 +102,17 @@ const softcents = {
     }
     const { text, body } = await readJson(res);
     const raw = text.slice(0, 500);
-    const code = body ? Number(body.response_code) : NaN;
-    if (res.ok && body && (body.success === true || code === 1000)) return { ok: true, raw };
-    const theirs = (body && (body.message || body.error_code || body.error)) || httpFallback(res, text);
+    // নতুন ডকুমেন্টে কোড আসে "code" নামে, আগে আসত "response_code" নামে — দুটোই পড়া হয়
+    const code = body ? Number(body.code ?? body.response_code) : NaN;
+    const data = (body && body.data) || {};
+    const accepted = res.ok && body && body.success !== false && (body.success === true || code === 1000);
+    // গৃহীত হলেও নাম্বারটা ব্যর্থ হলে (data.failed / details[].status) সেটা ব্যর্থ ধরা হয়
+    const detail = Array.isArray(data.details) ? data.details[0] : null;
+    const numberFailed = (Number(data.successful) === 0 && Number(data.failed) > 0) || (detail && detail.status && !/sent|success|deliver|queue|accept|submit/i.test(detail.status));
+    if (accepted && !numberFailed) return { ok: true, raw, messageId: (detail && detail.message_id) || data.batch_id || null };
+    if (accepted && numberFailed) return { ok: false, error: `Softcents: নাম্বারটায় SMS যায়নি (${(detail && detail.status) || 'failed'})`, raw, fatal: false, retry: false };
+    const fieldErrors = body && body.errors && typeof body.errors === 'object' ? Object.values(body.errors).flat().join(' ') : '';
+    const theirs = (body && [body.message, fieldErrors].filter(Boolean).join(' — ')) || (body && (body.error_code || body.error)) || httpFallback(res, text);
     const ours = SOFTCENTS_ERRORS[code];
     const error = `Softcents: ${ours ? `${ours} (${theirs})` : theirs}${Number.isFinite(code) ? ` [কোড ${code}]` : ''}`;
     const retry = SOFTCENTS_RETRY.has(code) || (!Number.isFinite(code) && res.status >= 500);
@@ -124,11 +132,17 @@ const softcents = {
       signal: AbortSignal.timeout(30000),
     });
     const { text, body } = await readJson(res);
-    if (!body) return { ok: false, error: `Softcents: অপ্রত্যাশিত উত্তর (HTTP ${res.status})` };
-    if (body.success === false) return { ok: false, error: `Softcents: ${body.message || `HTTP ${res.status}`}` };
+    if (!body) return { ok: false, error: `Softcents: অপ্রত্যাশিত উত্তর (${httpFallback(res, text)})` };
+    const code = Number(body.code ?? body.response_code);
     const bal = body.balance ?? body.data?.balance;
+    if (!res.ok || body.success === false || bal === undefined) {
+      const ours = SOFTCENTS_ERRORS[code];
+      const theirs = body.message || body.error || `HTTP ${res.status}`;
+      return { ok: false, error: `Softcents: ${ours ? `${ours} (${theirs})` : theirs}${Number.isFinite(code) ? ` [কোড ${code}]` : ''}` };
+    }
     const cur = body.currency ?? body.data?.currency ?? '';
-    return { ok: true, text: bal !== undefined ? `${bal} ${cur}`.trim() : text.slice(0, 200) };
+    const st = body.data?.account_status;
+    return { ok: true, text: `${bal} ${cur}`.trim() + (st && st !== 'ACTIVE' ? ` (অ্যাকাউন্ট: ${st})` : '') };
   },
 };
 
