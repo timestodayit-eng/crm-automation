@@ -125,15 +125,33 @@ async function fetchPage(site, params) {
 }
 
 // নির্দিষ্ট সময়ের মধ্যের সব কল (সব পেজ মিলিয়ে)
-async function fetchCalls(site, startDate, endDate) {
+async function fetchCalls(site, startDate, endDate, { onPage } = {}) {
   const limit = Math.min(500, Math.max(10, Number(site.page_limit) || 100));
   const all = [];
-  let total = Infinity;
-  for (let page = 1; page <= 50 && all.length < total; page++) {
+  const seen = new Set();
+  let total = 0;
+  let pageSize = null;
+  for (let page = 1; page <= 200; page++) {
     const { rows, total: t } = await fetchPage(site, { page, limit, startDate, endDate });
-    total = t;
-    all.push(...rows);
-    if (rows.length < limit) break;
+    if (t > 0) total = t;
+    const fresh = rows.filter((r) => {
+      const k = r && r.linkedId != null ? String(r.linkedId) : JSON.stringify(r);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    all.push(...fresh);
+    if (onPage) onPage({ page, rows: rows.length, total, got: all.length });
+    // খালি পেজ, বা আগের পেজেরই কল আবার এলে (mConnex পেজ নম্বর মানছে না) — শেষ
+    if (!rows.length || !fresh.length) break;
+    // mConnex অনেক সময় চাওয়ার চেয়ে কম কল দেয় (যেমন ৫০০ চাইলে ১০০) — তাই "মোট" সংখ্যা দেখে থামা,
+    // শুধু পেজ ছোট দেখে নয়
+    if (pageSize === null) pageSize = rows.length;
+    if (total > 0) {
+      if (all.length >= total) break;
+    } else if (rows.length < pageSize) {
+      break;
+    }
   }
   return all;
 }

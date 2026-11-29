@@ -56,9 +56,11 @@ async function main() {
         const start = url.searchParams.get('startDate');
         const end = url.searchParams.get('endDate');
         const page = Number(url.searchParams.get('page'));
-        const limit = Number(url.searchParams.get('limit'));
+        // mock.maxLimit: আসল mConnex-এর মতো চাওয়ার চেয়ে কম কল দেওয়া; mock.ignorePage: পেজ নম্বর না মানা
+        const limit = Math.min(Number(url.searchParams.get('limit')), mock.maxLimit || Infinity);
+        const pg = mock.ignorePage ? 1 : page;
         const rows = mock.rows.filter((r) => r.date >= start && r.date <= end).sort((a, b) => b.date.localeCompare(a.date));
-        return res.end(JSON.stringify({ success: true, cdr: rows.slice((page - 1) * limit, page * limit), total: rows.length }));
+        return res.end(JSON.stringify({ success: true, cdr: rows.slice((pg - 1) * limit, pg * limit), total: rows.length }));
       }
       res.statusCode = 404;
       res.end('{}');
@@ -318,6 +320,39 @@ async function main() {
   await engine.runSite(siteId, { force: true });
   ok(!!lastSms('01760000001'), 'mConnex ফিরে এলে বন্ধ থাকার সময়ের (৯০ মিনিট আগের) মিসড কলেও SMS গেছে');
   ok(db.prepare('SELECT last_ok_end FROM sites WHERE id = ?').get(siteId).last_ok_end > time.minutesAgo(1), 'শেষ সফল চেকের সময় আপডেট হয়েছে');
+
+  console.log('\n২খ-২. mConnex চাওয়ার চেয়ে কম কল দিলে / দেরিতে কল উঠলে');
+  {
+    const mconnex = require('../src/mconnex');
+    const bulk = [];
+    for (let i = 0; i < 250; i++) bulk.push({ ...call(`0175${String(i).padStart(7, '0')}`, i % 5 ? 'MISSED CALL' : 'ANSWERED', 200 + i * 0.1), date: time.minutesAgo(600 + i) });
+    const saved = mock.rows;
+    mock.rows = bulk;
+    const s0 = db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId);
+    mock.maxLimit = 100;
+    const got = await mconnex.fetchCalls({ ...s0, page_limit: 500 }, time.minutesAgo(900), time.now());
+    ok(got.length === 250, `৫০০ চাইলে mConnex ১০০ দিলেও "মোট" দেখে পরের পেজগুলো এনে সব ২৫০টা পেয়েছে (${got.length})`);
+    mock.ignorePage = true;
+    const before = mock.reportCalls;
+    const got2 = await mconnex.fetchCalls({ ...s0, page_limit: 500 }, time.minutesAgo(900), time.now());
+    ok(got2.length === 100 && mock.reportCalls - before === 2, 'mConnex পেজ নম্বর না মানলে একই কল বারবার না এনে থেমে যায়');
+    mock.ignorePage = false;
+    mock.maxLimit = 0;
+    mock.rows = saved;
+    // দেরিতে ওঠা কল: ৩ ঘণ্টা আগের কল mConnex-এ এখন উঠল — সাধারণ ও নিরাপত্তা চেকে ধরা পড়ে না, গভীর চেকে পড়ে
+    const late = call('01750099999', 'MISSED CALL', 180);
+    mock.rows.push(late);
+    db.prepare('UPDATE sites SET last_ok_end = ?, next_sweep_at = ?, next_deep_at = ? WHERE id = ?').run(time.minutesAgo(3), time.addMinutes(time.now(), 30), time.addMinutes(time.now(), 30), siteId);
+    await engine.startPoll(siteId).promise;
+    ok(!db.prepare('SELECT 1 FROM calls WHERE linked_id = ?').get(late.linkedId), 'সাধারণ চেকে ৩ ঘণ্টা আগের দেরিতে ওঠা কল ধরা পড়ে না (প্রত্যাশিত)');
+    db.prepare('UPDATE sites SET next_deep_at = ? WHERE id = ?').run(time.minutesAgo(1), siteId);
+    await engine.startPoll(siteId).promise;
+    const st = db.prepare('SELECT last_poll_status, next_deep_at FROM sites WHERE id = ?').get(siteId);
+    ok(!!db.prepare('SELECT 1 FROM calls WHERE linked_id = ?').get(late.linkedId) && st.last_poll_status.includes('গভীর চেক'), 'গভীর চেকে দেরিতে ওঠা কলটা ধরা পড়েছে');
+    const nextDeep = (time.parse(st.next_deep_at) - Date.now()) / 60000;
+    ok(nextDeep >= 134 && nextDeep <= 226, `পরের গভীর চেক প্রায় ৩ ঘণ্টা পরে, এলোমেলো (${nextDeep.toFixed(0)} মিনিট)`);
+    ok(!lastSms('01750099999'), '২ ঘণ্টার বেশি পুরনো দেরিতে পাওয়া মিসড কলে SMS যায়নি (সীমা অনুযায়ী শুধু রেকর্ড)');
+  }
 
   console.log('\n২গ. এলোমেলো বিরতি, ওভারল্যাপ আর নিরাপত্তা চেক');
   const engineMod = engine;

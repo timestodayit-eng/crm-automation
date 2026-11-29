@@ -318,12 +318,17 @@ function randomBetween(min, max) {
 // - সাধারণ চেক: শেষ সফল চেকের শেষ থেকে এলোমেলো কয়েক মিনিট আগে থেকে (ওভারল্যাপ), যাতে মাঝখানে ফাঁক না থাকে
 // - নিরাপত্তা চেক (মাঝে মাঝে, এলোমেলো সময়ে): পুরো "পিছনে দেখার সময়", যাতে mConnex-এ দেরিতে ওঠা কলও ধরা পড়ে
 // - প্রথমবার বা mConnex অনেকক্ষণ বন্ধ থাকার পরে: শেষ সফল চেক থেকে (সর্বোচ্চ ১২ ঘণ্টা পিছনে)
+// - গভীর চেক (আরও কম, এলোমেলো সময়ে): কয়েক ঘণ্টা পিছন পর্যন্ত, যাতে অনেক দেরিতে ওঠা কলও বাদ না পড়ে
 function pollWindow(site, endDate) {
-  const maxBack = time.addMinutes(endDate, -12 * 60);
+  const deepHours = Math.min(24, Math.max(1, Number(site.deep_lookback_hours) || 6));
+  const maxBack = time.addMinutes(endDate, -Math.max(12, deepHours) * 60);
   const full = time.addMinutes(endDate, -Math.max(30, Number(site.lookback_minutes) || 60));
-  const sweep = !site.last_ok_end || !site.next_sweep_at || site.next_sweep_at <= endDate;
+  const deep = !!site.last_ok_end && (!site.next_deep_at || site.next_deep_at <= endDate);
+  const sweep = deep || !site.last_ok_end || !site.next_sweep_at || site.next_sweep_at <= endDate;
   let startDate;
-  if (sweep) {
+  if (deep) {
+    startDate = time.addMinutes(endDate, -deepHours * 60);
+  } else if (sweep) {
     startDate = full;
     if (site.last_ok_end) {
       const catchUp = time.addMinutes(site.last_ok_end, -10);
@@ -334,7 +339,7 @@ function pollWindow(site, endDate) {
     startDate = time.addMinutes(site.last_ok_end, -overlap);
   }
   if (startDate < maxBack) startDate = maxBack;
-  return { startDate, sweep };
+  return { startDate, sweep, deep };
 }
 
 function scheduleNextPoll(siteId) {
@@ -350,13 +355,17 @@ async function pollSite(siteId) {
   if (!site) return;
   const d = db();
   const endDate = time.now();
-  const { startDate, sweep } = pollWindow(site, endDate);
+  const { startDate, sweep, deep } = pollWindow(site, endDate);
   const rows = await mconnex.fetchCalls(site, startDate, endDate);
   const windowMin = Math.round((time.parse(endDate) - time.parse(startDate)) / 60000);
   d.prepare('UPDATE sites SET last_ok_end = ? WHERE id = ?').run(endDate, site.id);
   if (sweep) {
     const every = Math.max(15, Number(site.sweep_minutes) || 60);
     d.prepare('UPDATE sites SET next_sweep_at = ? WHERE id = ?').run(time.addMinutes(endDate, randomBetween(every * 0.75, every * 1.25)), site.id);
+  }
+  if (deep) {
+    const every = Math.max(60, Number(site.deep_sweep_minutes) || 180);
+    d.prepare('UPDATE sites SET next_deep_at = ? WHERE id = ?').run(time.addMinutes(endDate, randomBetween(every * 0.75, every * 1.25)), site.id);
   }
 
   const insert = d.prepare(
@@ -431,7 +440,7 @@ async function pollSite(siteId) {
 
   d.prepare('UPDATE sites SET last_poll_at = ?, last_poll_status = ? WHERE id = ?').run(
     time.now(),
-    `ঠিক আছে — ${sweep ? 'নিরাপত্তা চেক, ' : ''}শেষ ${windowMin} মিনিটের ${rows.length}টি কল দেখা, ${counts.new_calls}টি নতুন, ${counts.missed}টি নতুন মিসড কল, ${counts.queued}টি SMS লাইনে${
+    `ঠিক আছে — ${deep ? 'গভীর চেক, ' : sweep ? 'নিরাপত্তা চেক, ' : ''}শেষ ${windowMin} মিনিটের ${rows.length}টি কল দেখা, ${counts.new_calls}টি নতুন, ${counts.missed}টি নতুন মিসড কল, ${counts.queued}টি SMS লাইনে${
       counts.received ? `, ${counts.received}টি নতুন রিসিভড কল${counts.receivedQueued ? ` (${counts.receivedQueued}টি SMS লাইনে)` : ''}` : ''
     }${counts.old ? `, ${counts.old}টি পুরনো মিসড কল বাদ` : ''}`,
     site.id

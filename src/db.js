@@ -22,6 +22,8 @@ const SITE_SETTINGS = [
   { key: 'overlap_max_minutes', label: 'আগের চেকের সাথে ওভারল্যাপ — সর্বোচ্চ (মিনিট)', type: 'int', def: 5, min: 0, max: 60, help: 'প্রতিবার আগের চেক যেখানে শেষ হয়েছিল, তার এলোমেলো কয়েক মিনিট আগে থেকে টানবে — যেমন ৬ মিনিট পরে চেক হলে ৮–১১ মিনিট পিছনের কল। একই কল দুবার ধরা হয় না' },
   { key: 'sweep_minutes', label: 'নিরাপত্তা চেক — প্রায় কত মিনিটে একবার', type: 'int', def: 60, min: 15, max: 720, help: 'এই সময়ের আশেপাশে (±২৫%, এলোমেলো) একবার পুরো "পিছনে দেখার সময়" টেনে দেখবে, যাতে mConnex-এ দেরিতে ওঠা কলও বাদ না পড়ে' },
   { key: 'lookback_minutes', label: 'নিরাপত্তা চেকে কত মিনিট পিছনের কল দেখবে', type: 'int', def: 60, min: 30, max: 1440, help: 'অন্তত ৬০ রাখুন। প্রথমবার আর প্রতিটা নিরাপত্তা চেকে এতটা পিছনে দেখে' },
+  { key: 'deep_sweep_minutes', label: 'গভীর চেক — প্রায় কত মিনিটে একবার', type: 'int', def: 180, min: 60, max: 1440, help: 'mConnex-এ অনেক দেরিতে ওঠা কল ধরতে মাঝে মাঝে (±২৫%, এলোমেলো) অনেক পিছন পর্যন্ত দেখে' },
+  { key: 'deep_lookback_hours', label: 'গভীর চেকে কত ঘণ্টা পিছনের কল দেখবে', type: 'int', def: 6, min: 1, max: 24, help: 'দেরিতে পাওয়া মিসড কল "সর্বোচ্চ কত মিনিট পুরনো মিসড কলে SMS" সীমার চেয়ে পুরনো হলে শুধু রেকর্ড হয়, SMS যায় না' },
   { key: 'page_limit', label: 'প্রতি পেজে কতটা কল আনবে', type: 'int', def: 100, min: 10, max: 500, help: '১০০ রাখুন — এক ঘণ্টার সব কল সাধারণত এক পেজেই চলে আসে। খুব বড় সংখ্যা দিলে mConnex ঠিকমতো উত্তর নাও দিতে পারে' },
   { key: 'request_timeout_minutes', label: 'mConnex-এর উত্তরের জন্য সর্বোচ্চ অপেক্ষা (মিনিট)', type: 'int', def: 10, min: 1, max: 30, help: 'এর মধ্যে উত্তর না এলে এবারের চেক বাদ দিয়ে পরের বার আবার চেষ্টা করবে' },
   { key: 'max_missed_age_minutes', label: 'কত মিনিটের পুরনো মিসড কল পর্যন্ত SMS যাবে', type: 'int', def: 120, min: 10, max: 1440, help: 'এর চেয়ে পুরনো মিসড কল শুধু রেকর্ড হবে, SMS যাবে না — পিছনে দেখার সময় বাড়ালে বা সার্ভার বন্ধ থাকার পরে একসাথে পুরনো কলারদের SMS যাওয়া ঠেকায়' },
@@ -191,7 +193,7 @@ function init(dbPath) {
     db.exec(`ALTER TABLE sites ADD COLUMN ${s.key} ${type} NOT NULL DEFAULT ${def}`);
   }
   if (!existing.has('baseline_at')) db.exec('ALTER TABLE sites ADD COLUMN baseline_at TEXT');
-  for (const col of ['last_ok_end', 'next_poll_at', 'next_sweep_at', 'sheet_sms_cursor', 'sheet_voice_cursor', 'sheet_last_sync', 'sheet_last_status']) {
+  for (const col of ['last_ok_end', 'next_poll_at', 'next_sweep_at', 'next_deep_at', 'sheet_sms_cursor', 'sheet_voice_cursor', 'sheet_last_sync', 'sheet_last_status']) {
     if (!existing.has(col)) db.exec(`ALTER TABLE sites ADD COLUMN ${col} TEXT`);
   }
   const agentCols = new Set(db.prepare('PRAGMA table_info(agents)').all().map((c) => c.name));
