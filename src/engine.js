@@ -65,26 +65,33 @@ function assignAgent(site, callerNumber) {
 }
 
 // ---------- কুলডাউন ----------
-function inCooldown(site, callerNumber) {
-  const days = Number(site.cooldown_days) || 0;
+// মিসড কলের SMS আর রিসিভড কলের SMS-এর কুলডাউন আলাদা
+function cooldownDays(site, kind) {
+  return Number(kind === 'received' ? site.received_cooldown_days : site.cooldown_days) || 0;
+}
+
+function inCooldown(site, callerNumber, kind = 'missed') {
+  const days = cooldownDays(site, kind);
   if (days <= 0) return false;
   const statuses = site.dry_run ? "('sent','dry_run')" : "('sent')";
   const row = db()
     .prepare(
-      `SELECT 1 FROM sms_log WHERE site_id = ? AND caller = ? AND status IN ${statuses} AND sent_at >= ? LIMIT 1`
+      `SELECT 1 FROM sms_log WHERE site_id = ? AND caller = ? AND kind = ? AND status IN ${statuses} AND sent_at >= ? LIMIT 1`
     )
-    .get(site.id, callerNumber, time.daysAgo(days));
+    .get(site.id, callerNumber, kind, time.daysAgo(days));
   return !!row;
 }
 
 function logSms(site, fields) {
   db()
     .prepare(
-      `INSERT INTO sms_log (site_id, caller, status, reason, missed_at, due_at, created_at, sent_at)
-       VALUES (@site_id, @caller, @status, @reason, @missed_at, @due_at, @created_at, @sent_at)`
+      `INSERT INTO sms_log (site_id, caller, status, kind, agent_id, reason, missed_at, due_at, created_at, sent_at)
+       VALUES (@site_id, @caller, @status, @kind, @agent_id, @reason, @missed_at, @due_at, @created_at, @sent_at)`
     )
     .run({
       site_id: site.id,
+      kind: 'missed',
+      agent_id: null,
       reason: null,
       missed_at: null,
       due_at: null,
@@ -119,85 +126,97 @@ function handleMissed(site, call, hotlines) {
   return queueSms(site, caller, call.date);
 }
 
-function queueSms(site, caller, missedAt) {
+function queueSms(site, caller, missedAt, kind = 'missed', agentId = null) {
   const d = db();
-  const call = { date: missedAt };
   const pending = d
-    .prepare("SELECT id FROM sms_log WHERE site_id = ? AND caller = ? AND status = 'queued' LIMIT 1")
-    .get(site.id, caller);
-  if (pending) return 'already_queued'; // একই নাম্বারের SMS তো লাইনে আছেই
-
-  if (inCooldown(site, caller)) {
-    logSms(site, {
-      caller,
-      status: 'skipped',
-      reason: `${site.cooldown_days} দিনের মধ্যে আগেই SMS গেছে`,
-      missed_at: call.date,
-    });
+    .prepare("SELECT id FROM sms_log WHERE site_id = ? AND caller = ? AND kind = ? AND status = 'queued' LIMIT 1")
+    .get(site.id, caller, kind);
+  if (pending) {
+    // রিসিভড কল: পরে অন্য অফিসার ধরলে লাইনের SMS-এ সেই অফিসারকেই বসানো
+    if (agentId) d.prepare('UPDATE sms_log SET agent_id = ? WHERE id = ?').run(agentId, pending.id);
+    return 'already_queued';
+  }
+  if (inCooldown(site, caller, kind)) {
+    logSms(site, { caller, kind, agent_id: agentId, status: 'skipped', reason: `${cooldownDays(site, kind)} দিনের মধ্যে আগেই SMS গেছে`, missed_at: missedAt });
     return 'cooldown';
   }
-
-  logSms(site, {
-    caller,
-    status: 'queued',
-    missed_at: call.date,
-    due_at: time.addMinutes(call.date, Number(site.sms_delay_minutes) || 0),
-  });
+  const delay = Number(kind === 'received' ? site.received_sms_delay_minutes : site.sms_delay_minutes) || 0;
+  logSms(site, { caller, kind, agent_id: agentId, status: 'queued', missed_at: missedAt, due_at: time.addMinutes(missedAt, delay) });
   return 'queued';
 }
 
+// ---------- রিসিভড কল ----------
+// mConnex-এ রিসিভড কলের "called" কলামে যে অফিসার ধরেছেন তাঁর লাইন থাকে — এজেন্টের "mConnex লাইন"-এর সাথে মিলিয়ে চেনা হয়
+function agentByLine(siteId, line) {
+  if (!line) return null;
+  return db().prepare('SELECT * FROM agents WHERE site_id = ? AND mconnex_number = ? ORDER BY active DESC, id LIMIT 1').get(siteId, line);
+}
+
+function handleReceived(site, call) {
+  const caller = sms.localNumber(call.caller);
+  if (!caller) return 'no_number';
+  const agent = agentByLine(site.id, sms.localNumber(call.called));
+  if (!agent) return 'unmatched';
+  // যে অফিসারের সাথে কথা হয়েছে, গ্রাহক এখন থেকে তাঁরই — পরের মিসড কলেও তাঁর নাম্বার যাবে
+  db()
+    .prepare(
+      `INSERT INTO callers (site_id, number, agent_id, first_seen) VALUES (?, ?, ?, ?)
+       ON CONFLICT(site_id, number) DO UPDATE SET agent_id = excluded.agent_id`
+    )
+    .run(site.id, caller, agent.id, call.date);
+  if (site.mobile_only && !sms.isMobile(caller)) return 'not_mobile';
+  let r = 'owned';
+  if (site.received_sms_enabled) r = queueSms(site, caller, call.date, 'received', agent.id);
+  if (site.received_voice_enabled) queueVoice(site, caller, call.date, 'received');
+  return r;
+}
+
 // ---------- ভয়েস কলের লাইন ----------
-function voiceInCooldown(site, callerNumber) {
-  const days = Number(site.voice_cooldown_days) || 0;
+function voiceCooldownDays(site, kind) {
+  return Number(kind === 'received' ? site.received_cooldown_days : site.voice_cooldown_days) || 0;
+}
+
+function voiceInCooldown(site, callerNumber, kind = 'missed') {
+  const days = voiceCooldownDays(site, kind);
   if (days <= 0) return false;
   const statuses = site.dry_run ? "('called','dry_run')" : "('called')";
   return !!db()
-    .prepare(`SELECT 1 FROM voice_log WHERE site_id = ? AND caller = ? AND status IN ${statuses} AND sent_at >= ? LIMIT 1`)
-    .get(site.id, callerNumber, time.daysAgo(days));
+    .prepare(`SELECT 1 FROM voice_log WHERE site_id = ? AND caller = ? AND kind = ? AND status IN ${statuses} AND sent_at >= ? LIMIT 1`)
+    .get(site.id, callerNumber, kind, time.daysAgo(days));
 }
 
 function logVoice(site, fields) {
   db()
     .prepare(
-      `INSERT INTO voice_log (site_id, caller, status, reason, missed_at, due_at, created_at, sent_at)
-       VALUES (@site_id, @caller, @status, @reason, @missed_at, @due_at, @created_at, @sent_at)`
+      `INSERT INTO voice_log (site_id, caller, status, kind, reason, missed_at, due_at, created_at, sent_at)
+       VALUES (@site_id, @caller, @status, @kind, @reason, @missed_at, @due_at, @created_at, @sent_at)`
     )
-    .run({ site_id: site.id, reason: null, missed_at: null, due_at: null, sent_at: null, created_at: time.now(), ...fields });
+    .run({ site_id: site.id, kind: 'missed', reason: null, missed_at: null, due_at: null, sent_at: null, created_at: time.now(), ...fields });
 }
 
-function queueVoice(site, caller, missedAt) {
+function queueVoice(site, caller, missedAt, kind = 'missed') {
   const pending = db()
-    .prepare("SELECT 1 FROM voice_log WHERE site_id = ? AND caller = ? AND status = 'queued' LIMIT 1")
-    .get(site.id, caller);
+    .prepare("SELECT 1 FROM voice_log WHERE site_id = ? AND caller = ? AND kind = ? AND status = 'queued' LIMIT 1")
+    .get(site.id, caller, kind);
   if (pending) return 'already_queued';
-  if (voiceInCooldown(site, caller)) {
-    logVoice(site, { caller, status: 'skipped', reason: `${site.voice_cooldown_days} দিনের মধ্যে আগেই ভয়েস কল গেছে`, missed_at: missedAt });
+  if (voiceInCooldown(site, caller, kind)) {
+    logVoice(site, { caller, kind, status: 'skipped', reason: `${voiceCooldownDays(site, kind)} দিনের মধ্যে আগেই ভয়েস কল গেছে`, missed_at: missedAt });
     return 'cooldown';
   }
-  logVoice(site, {
-    caller,
-    status: 'queued',
-    missed_at: missedAt,
-    due_at: time.addMinutes(missedAt, Number(site.voice_delay_minutes) || 0),
-  });
+  const delay = Number(kind === 'received' ? site.received_voice_delay_minutes : site.voice_delay_minutes) || 0;
+  logVoice(site, { caller, kind, status: 'queued', missed_at: missedAt, due_at: time.addMinutes(missedAt, delay) });
   return 'queued';
 }
 
 async function processVoiceQueue(siteId) {
   const site = getSite(siteId);
-  if (!site || !site.voice_enabled) return { called: 0 };
+  if (!site || (!site.voice_enabled && !site.received_voice_enabled)) return { called: 0 };
   if (time.inQuietHours(site.quiet_start, site.quiet_end)) return { called: 0, quiet: true };
   const d = db();
   const due = d
     .prepare("SELECT * FROM voice_log WHERE site_id = ? AND status = 'queued' AND due_at <= ? ORDER BY due_at, id LIMIT ?")
     .all(site.id, time.now(), Math.max(1, Number(site.voice_max_per_run) || 20));
   if (!due.length) return { called: 0 };
-
-  const missing = voice.missingConfig(site);
-  if (missing && !site.dry_run) {
-    dbm.logEvent(site.id, 'error', `ভয়েস কল লাইনে অপেক্ষা করছে: ${missing}`);
-    return { called: 0 };
-  }
   const finish = d.prepare(
     `UPDATE voice_log SET status = @status, reason = @reason, provider_call_id = @provider_call_id, call_status = @call_status,
        provider_response = @provider_response, sent_at = @sent_at WHERE id = @id`
@@ -206,7 +225,12 @@ async function processVoiceQueue(siteId) {
   let called = 0;
 
   for (const item of due) {
-    if (site.skip_if_answered) {
+    const kind = item.kind || 'missed';
+    if ((kind === 'missed' && !site.voice_enabled) || (kind === 'received' && !site.received_voice_enabled)) {
+      finish.run({ ...base, id: item.id, status: 'skipped', reason: 'এই ধরনের ভয়েস কল সেটিংসে বন্ধ', sent_at: time.now() });
+      continue;
+    }
+    if (kind === 'missed' && site.skip_if_answered) {
       const talked = d
         .prepare("SELECT 1 FROM calls WHERE site_id = ? AND caller = ? AND UPPER(status) = 'ANSWERED' AND call_date > ? LIMIT 1")
         .get(site.id, item.caller, item.missed_at || '');
@@ -215,16 +239,23 @@ async function processVoiceQueue(siteId) {
         continue;
       }
     }
-    if (voiceInCooldown(site, item.caller)) {
-      finish.run({ ...base, id: item.id, status: 'skipped', reason: `${site.voice_cooldown_days} দিনের মধ্যে আগেই ভয়েস কল গেছে`, sent_at: time.now() });
+    if (voiceInCooldown(site, item.caller, kind)) {
+      finish.run({ ...base, id: item.id, status: 'skipped', reason: `${voiceCooldownDays(site, kind)} দিনের মধ্যে আগেই ভয়েস কল গেছে`, sent_at: time.now() });
       continue;
+    }
+    // ফলোআপ কলে আলাদা অডিও (দেওয়া থাকলে)
+    const callSite = kind === 'received' && /^\d+$/.test(String(site.received_voice_audio_id || '').trim()) ? { ...site, voice_audio_id: site.received_voice_audio_id } : site;
+    const missing = voice.missingConfig(callSite);
+    if (missing && !site.dry_run) {
+      dbm.logEvent(site.id, 'error', `ভয়েস কল লাইনে অপেক্ষা করছে: ${missing}`);
+      break;
     }
     if (site.dry_run) {
       finish.run({ ...base, id: item.id, status: 'dry_run', reason: 'টেস্ট মোড — আসলে কল যায়নি', sent_at: time.now() });
       called++;
       continue;
     }
-    const r = await voice.call(site, item.caller);
+    const r = await voice.call(callSite, item.caller);
     if (r.ok) {
       finish.run({ ...base, id: item.id, status: 'called', provider_call_id: r.callId != null ? String(r.callId) : null, call_status: r.callStatus || 'initiated', provider_response: r.raw, sent_at: time.now() });
       called++;
@@ -333,7 +364,7 @@ async function pollSite(siteId) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const hotlines = hotlineSet(site);
-  const counts = { new_calls: 0, missed: 0, queued: 0, old: 0 };
+  const counts = { new_calls: 0, missed: 0, queued: 0, old: 0, received: 0, receivedQueued: 0 };
 
   d.transaction(() => {
     const fresh = [];
@@ -365,14 +396,33 @@ async function pollSite(siteId) {
     // (পিছনে দেখার সময় বাড়ালে বা সার্ভার অনেকক্ষণ বন্ধ থাকলে একসাথে শত শত পুরনো কলারের কাছে SMS যাওয়া ঠেকায়)
     const ageCutoff = time.minutesAgo(Number(site.max_missed_age_minutes) || 120);
     const cutoff = site.baseline_at && site.baseline_at > ageCutoff ? site.baseline_at : ageCutoff;
+    const unmatched = new Map();
     for (const r of fresh) {
-      if (String(r.status).toUpperCase() !== 'MISSED CALL') continue;
+      const st = String(r.status).toUpperCase();
+      if (st !== 'MISSED CALL' && st !== 'ANSWERED') continue;
       if (String(r.date) < cutoff) {
-        counts.old++;
+        if (st === 'MISSED CALL') counts.old++;
+        continue;
+      }
+      if (st === 'ANSWERED') {
+        counts.received++;
+        const rr = handleReceived(site, r);
+        if (rr === 'queued') counts.receivedQueued++;
+        if (rr === 'unmatched') {
+          const line = sms.localNumber(r.called);
+          if (line && !hotlines.has(line)) unmatched.set(line, (unmatched.get(line) || 0) + 1);
+        }
         continue;
       }
       counts.missed++;
       if (handleMissed(site, r, hotlines) === 'queued') counts.queued++;
+    }
+    if (unmatched.size && (site.received_sms_enabled || site.received_voice_enabled)) {
+      dbm.logEvent(
+        site.id,
+        'error',
+        `রিসিভড কলের অফিসার চেনা যায়নি — এই লাইনগুলো কোনো এজেন্টের "mConnex লাইন"-এ দেওয়া নেই: ${[...unmatched].map(([l, n]) => `${l} (${n}টি)`).join(', ')}`
+      );
     }
     if (counts.old) {
       dbm.logEvent(site.id, 'info', `${counts.old}টি পুরনো মিসড কল (${cutoff}-এর আগের) শুধু রেকর্ড হলো, এগুলোতে SMS যাবে না`);
@@ -382,8 +432,8 @@ async function pollSite(siteId) {
   d.prepare('UPDATE sites SET last_poll_at = ?, last_poll_status = ? WHERE id = ?').run(
     time.now(),
     `ঠিক আছে — ${sweep ? 'নিরাপত্তা চেক, ' : ''}শেষ ${windowMin} মিনিটের ${rows.length}টি কল দেখা, ${counts.new_calls}টি নতুন, ${counts.missed}টি নতুন মিসড কল, ${counts.queued}টি SMS লাইনে${
-      counts.old ? `, ${counts.old}টি পুরনো মিসড কল বাদ` : ''
-    }`,
+      counts.received ? `, ${counts.received}টি নতুন রিসিভড কল${counts.receivedQueued ? ` (${counts.receivedQueued}টি SMS লাইনে)` : ''}` : ''
+    }${counts.old ? `, ${counts.old}টি পুরনো মিসড কল বাদ` : ''}`,
     site.id
   );
   return counts;
@@ -410,7 +460,12 @@ async function processQueue(siteId) {
   let sent = 0;
 
   for (const item of due) {
-    if (site.skip_if_answered) {
+    const kind = item.kind || 'missed';
+    if (kind === 'received' && !site.received_sms_enabled) {
+      update.run({ ...base, id: item.id, status: 'skipped', reason: 'রিসিভড কলের SMS সেটিংসে বন্ধ', sent_at: time.now() });
+      continue;
+    }
+    if (kind === 'missed' && site.skip_if_answered) {
       const talked = d
         .prepare(
           "SELECT 1 FROM calls WHERE site_id = ? AND caller = ? AND UPPER(status) = 'ANSWERED' AND call_date > ? LIMIT 1"
@@ -421,20 +476,31 @@ async function processQueue(siteId) {
         continue;
       }
     }
-    if (inCooldown(site, item.caller)) {
-      update.run({ ...base, id: item.id, status: 'skipped', reason: `${site.cooldown_days} দিনের মধ্যে আগেই SMS গেছে`, sent_at: time.now() });
+    if (inCooldown(site, item.caller, kind)) {
+      update.run({ ...base, id: item.id, status: 'skipped', reason: `${cooldownDays(site, kind)} দিনের মধ্যে আগেই SMS গেছে`, sent_at: time.now() });
       continue;
     }
 
-    const agent = assignAgent(site, item.caller);
-    if (!agent) {
-      dbm.logEvent(site.id, 'error', 'কোনো সক্রিয় এজেন্ট নেই — SMS লাইনে অপেক্ষা করছে');
-      break;
+    let agent;
+    if (kind === 'received') {
+      // যে অফিসার কল ধরেছেন, তিনিই
+      agent = item.agent_id ? d.prepare('SELECT * FROM agents WHERE id = ? AND site_id = ?').get(item.agent_id, site.id) : null;
+      if (!agent) {
+        update.run({ ...base, id: item.id, status: 'skipped', reason: 'কল ধরা অফিসার এজেন্ট তালিকায় নেই (মুছে ফেলা হয়েছে)', sent_at: time.now() });
+        continue;
+      }
+    } else {
+      agent = assignAgent(site, item.caller);
+      if (!agent) {
+        dbm.logEvent(site.id, 'error', 'কোনো সক্রিয় এজেন্ট নেই — SMS লাইনে অপেক্ষা করছে');
+        break;
+      }
     }
     const firstHotline = [...hotlineSet(site)][0] || '';
-    const message = sms.render(site.sms_template, {
+    const message = sms.render(kind === 'received' ? site.received_sms_template : site.sms_template, {
       agent_name: agent.name,
       agent_number: agent.number,
+      agent_whatsapp: agent.whatsapp || agent.number,
       site_name: site.name,
       hotline: firstHotline,
       caller: item.caller,
@@ -570,5 +636,6 @@ module.exports = {
   syncVoiceStatuses,
   assignAgent,
   handleMissed,
+  handleReceived,
   inCooldown,
 };

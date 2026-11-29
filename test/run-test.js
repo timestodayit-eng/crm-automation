@@ -91,20 +91,24 @@ async function main() {
         softSent.push({ ...b, contentType: req.headers['content-type'], accept: req.headers.accept });
         if (!goodCreds(b.clientId, b.clientSecret)) {
           res.statusCode = 401;
-          return res.end(JSON.stringify({ status: 401, success: false, response_code: 1011, message: 'Invalid client credentials' }));
+          return res.end(JSON.stringify({ status: 401, code: 1001, error: 'AUTH_FAILED', message: 'Invalid client credentials' }));
         }
         if (softMock.fail) {
           res.statusCode = softMock.failStatus || 402;
-          return res.end(JSON.stringify({ status: res.statusCode, success: false, response_code: softMock.failCode || 1005, message: softMock.fail }));
+          return res.end(JSON.stringify({ status: res.statusCode, code: softMock.failCode || 1005, message: softMock.fail }));
         }
-        return res.end(JSON.stringify({ status: 200, success: true, response_code: 1000, message: 'SMS sent successfully' }));
+        if (softMock.oldFormat) return res.end(JSON.stringify({ status: 200, success: true, response_code: 1000, message: 'SMS sent successfully' }));
+        if (softMock.numberFailed)
+          return res.end(JSON.stringify({ status: 200, code: 1000, message: 'Processed', data: { batch_id: 'B1', total_numbers: 1, successful: 0, failed: 1, details: [{ mobile: b.numbers, status: 'FAILED' }] } }));
+        // ডকুমেন্টের নতুন ফরম্যাট
+        return res.end(JSON.stringify({ status: 200, code: 1000, message: 'Message sent successfully.', data: { batch_id: 'BATCH_1', total_numbers: 1, successful: 1, failed: 0, charge: 0.4, details: [{ mobile: b.numbers, status: 'SENT', message_id: `MSG_${softSent.length}` }] } }));
       }
       if (url.pathname === '/api/v1/check-balance') {
         if (!goodCreds(url.searchParams.get('clientId'), url.searchParams.get('clientSecret'))) {
           res.statusCode = 401;
-          return res.end(JSON.stringify({ success: false, message: 'Invalid client credentials' }));
+          return res.end(JSON.stringify({ status: 401, code: 1001, error: 'AUTH_FAILED', message: 'Invalid client credentials' }));
         }
-        return res.end(JSON.stringify({ status: 200, success: true, response_code: 200, balance: 1250.5, currency: 'BDT' }));
+        return res.end(JSON.stringify({ status: 200, code: 1000, message: 'Balance retrieved successfully.', data: { balance: 1250.5, currency: 'BDT', account_status: 'ACTIVE' } }));
       }
       res.statusCode = 404;
       res.end('{}');
@@ -456,6 +460,19 @@ async function main() {
   db.prepare("UPDATE sms_log SET due_at = ? WHERE caller = '01810000035' AND status = 'queued'").run(time.minutesAgo(1));
   await engine.runSite(siteId, { force: true });
   ok(db.prepare("SELECT status FROM sms_log WHERE caller = '01810000035' ORDER BY id DESC").get().status === 'sent', 'সমস্যা মিটলে সেই SMS চলে গেছে');
+  // পুরনো ফরম্যাট (success + response_code) এখনো কাজ করে
+  softMock.oldFormat = true;
+  const oldFmt = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000050', 'x');
+  softMock.oldFormat = false;
+  ok(oldFmt.ok, 'Softcents-এর পুরনো উত্তরের ফরম্যাটও সফল ধরা হয়');
+  const newFmt = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000051', 'x');
+  ok(newFmt.ok && /^MSG_/.test(newFmt.messageId), 'ডকুমেন্টের নতুন ফরম্যাট (code 1000, data.details) সফল ধরা হয়, message_id পাওয়া যায়');
+  softMock.numberFailed = true;
+  const nf = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000052', 'x');
+  softMock.numberFailed = false;
+  ok(!nf.ok && !nf.fatal && /নাম্বারটায় SMS যায়নি/.test(nf.error), 'গৃহীত হলেও নাম্বারটা ব্যর্থ হলে (failed: 1) ব্যর্থ ধরা হয়');
+  const badBal = await smsMod.balance({ ...db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), sms_client_secret: 'WRONG' });
+  ok(!badBal.ok && /Client ID বা Client Secret ভুল/.test(badBal.error), 'ভুল Secret-এ ব্যালেন্স চেক স্পষ্ট বাংলা ত্রুটি দেয় (কোড 1001)');
   softMock.postBroken = true;
   const viaGet = await smsMod.send(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), '01810000040', 'বাংলা টেস্ট & Hello');
   const g = softSent[softSent.length - 1];
@@ -619,6 +636,62 @@ async function main() {
   await sheetMod.syncSite(siteId);
   ok(sheetMod.pending(siteId) === 0, 'সমস্যা মিটলে বাকি ডেটাও চলে গেছে');
 
+  console.log('\n৯ঘ. রিসিভড কলের SMS, অফিসারের মালিকানা আর ফলোআপ কল');
+  db.prepare("UPDATE agents SET mconnex_number = '01958338301', whatsapp = '01711999001' WHERE id = ?").run(A);
+  db.prepare("UPDATE agents SET mconnex_number = '01958338302' WHERE id = ?").run(B);
+  db.prepare("UPDATE sites SET received_sms_enabled = 1, received_voice_enabled = 1, received_voice_audio_id = '77', dry_run = 0, cooldown_days = 7 WHERE id = ?").run(siteId);
+  mock.rows.push(call('01790000100', 'ANSWERED', 1, '01958338301'));
+  await engine.runSite(siteId, { force: true });
+  const rq = db.prepare("SELECT * FROM sms_log WHERE caller = '01790000100' AND kind = 'received'").get();
+  ok(rq && rq.status === 'queued' && rq.agent_id === A, 'রিসিভড কলে যে অফিসার ধরেছেন (A) তাঁর নামে SMS লাইনে উঠেছে');
+  ok(db.prepare("SELECT agent_id FROM callers WHERE number = '01790000100'").get().agent_id === A, 'গ্রাহক এখন সেই অফিসারের নামে');
+  db.prepare("UPDATE sms_log SET due_at = ? WHERE caller = '01790000100'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  const rs = softSent.filter((x) => x.numbers === '8801790000100').pop();
+  ok(rs && rs.contents.includes('Agent A') && rs.contents.includes('01711999001') && rs.contents.includes('কথা বলেছেন'), 'রিসিভড-কলের SMS-এ অফিসারের নাম আর WhatsApp নাম্বার গেছে');
+  const rv = db.prepare("SELECT * FROM voice_log WHERE caller = '01790000100' AND kind = 'received'").get();
+  ok(rv && rv.status === 'queued' && (time.parse(rv.due_at) - Date.now()) / 60000 > 40, 'ফলোআপ ভয়েস কল প্রায় ৪৫ মিনিট পরের জন্য লাইনে');
+  db.prepare("UPDATE voice_log SET due_at = ? WHERE id = ?").run(time.minutesAgo(1), rv.id);
+  let vb = voiceSent.length;
+  await engine.sendQueue(siteId);
+  ok(voiceSent.length === vb + 1 && voiceSent[voiceSent.length - 1].audio_id === 77, 'ফলোআপ কলে আলাদা অডিও (ID 77) বেজেছে');
+  // আগে মিসড কল, পরে অফিসার B ধরলেন → মিসড কলের SMS বাদ, B-এর নামে রিসিভড SMS
+  mock.rows.push(call('01790000101', 'MISSED CALL', 3), call('01790000101', 'ANSWERED', 1, '01958338302'));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE sms_log SET due_at = ? WHERE caller = '01790000101'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  const m101 = db.prepare("SELECT status FROM sms_log WHERE caller = '01790000101' AND kind = 'missed'").get();
+  const r101 = softSent.filter((x) => x.numbers === '8801790000101').pop();
+  ok(m101 && m101.status === 'skipped' && r101 && r101.contents.includes('Agent B'), 'মিসড কলের পরে B কথা বললে মিসড SMS বাদ, B-এর তথ্যসহ রিসিভড SMS গেছে');
+  ok(db.prepare("SELECT agent_id FROM callers WHERE number = '01790000101'").get().agent_id === B, 'গ্রাহক B-এর নামে চলে গেছেন');
+  // পরে সেই গ্রাহক মিসড কল দিলে তাঁর অফিসারের (A) নাম্বারই যায়
+  mock.rows.push(call('01790000100', 'MISSED CALL', 1));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE sms_log SET due_at = ? WHERE caller = '01790000100' AND status = 'queued'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  const later = softSent.filter((x) => x.numbers === '8801790000100').pop();
+  ok(later && later.contents.includes('Agent A') && later.contents.includes('দুঃখিত') === true, 'পরের মিসড কলে আগের কথা বলা অফিসার A-এর নাম্বারই গেছে');
+  // কুলডাউন: ৭ দিনের মধ্যে আবার রিসিভড কলে দ্বিতীয় SMS নয়
+  const before100 = softSent.filter((x) => x.numbers === '8801790000100').length;
+  mock.rows.push(call('01790000100', 'ANSWERED', 1, '01958338301'));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE sms_log SET due_at = ? WHERE caller = '01790000100' AND status = 'queued'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  ok(softSent.filter((x) => x.numbers === '8801790000100').length === before100, 'রিসিভড-কলের SMS-এর আলাদা কুলডাউন কাজ করছে');
+  // জোড়া না লাগা লাইন
+  mock.rows.push(call('01790000102', 'ANSWERED', 1, '01958338399'));
+  await engine.runSite(siteId, { force: true });
+  ok(!db.prepare("SELECT 1 FROM sms_log WHERE caller = '01790000102'").get(), 'অফিসার চেনা না গেলে রিসিভড SMS যায় না');
+  ok(/01958338399/.test(db.prepare("SELECT message FROM events WHERE site_id = ? ORDER BY id DESC LIMIT 1").get(siteId).message), 'কোন লাইন চেনা যায়নি তা ইভেন্টে দেখায়');
+  // {agent_whatsapp} না থাকলে ফোন নাম্বার
+  db.prepare("UPDATE agents SET whatsapp = NULL WHERE id = ?").run(B);
+  mock.rows.push(call('01790000103', 'ANSWERED', 1, '01958338302'));
+  await engine.runSite(siteId, { force: true });
+  db.prepare("UPDATE sms_log SET due_at = ? WHERE caller = '01790000103'").run(time.minutesAgo(1));
+  await engine.sendQueue(siteId);
+  ok(softSent.filter((x) => x.numbers === '8801790000103').pop().contents.includes('WhatsApp: 01711000002'), 'WhatsApp দেওয়া না থাকলে ফোন নাম্বারই WhatsApp হিসেবে বসে');
+  db.prepare("UPDATE sites SET received_sms_enabled = 0, received_voice_enabled = 0 WHERE id = ?").run(siteId);
+
   console.log('\n১০. প্যানেল');
   const { createApp } = require('../src/server');
   const app = createApp();
@@ -693,6 +766,17 @@ async function main() {
   ok((await (await req(sheetTestRes.headers.get('location'))).text()).includes('সংযোগ ঠিক আছে'), 'প্যানেলের "সংযোগ টেস্ট" কাজ করছে');
   ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes('GSECRET'), 'সেটিংস পেজে Google Sheet-এর গোপন কোড দেখা যায় না');
   ok((await (await req(`/sites/${siteId}/settings`)).text()).includes(`/sites/${siteId}/sheet-guide`), 'সেটিংসের Google Sheet অংশে সেটআপ গাইডের লিংক আছে');
+  const agentsHtml = await (await req(`/sites/${siteId}/agents`)).text();
+  ok(agentsHtml.includes('01711999001') && agentsHtml.includes('01958338301') && agentsHtml.includes('যে লাইনগুলো কোনো এজেন্টের সাথে জোড়া নেই') && agentsHtml.includes('01958338399'), 'এজেন্ট পেজে WhatsApp, mConnex লাইন আর জোড়া না লাগা লাইন দেখায়');
+  await req(`/sites/${siteId}/agents/link-line`, { line: '01958338399', agent_id: String(C) });
+  ok(db.prepare('SELECT mconnex_number FROM agents WHERE id = ?').get(C).mconnex_number === '01958338399', '"জোড়া দিন" চাপলে লাইনটা অফিসারের সাথে যুক্ত হয়');
+  await req(`/sites/${siteId}/agents/bulk`, { list: 'নতুন অফিসার, 01922000009, 01922000010, 01958338310\nAgent A নতুন নাম, 01711000001, 01711999002' });
+  const nb = db.prepare("SELECT * FROM agents WHERE number = '01922000009'").get();
+  const upA = db.prepare('SELECT * FROM agents WHERE id = ?').get(A);
+  ok(nb && nb.whatsapp === '01922000010' && nb.mconnex_number === '01958338310' && upA.whatsapp === '01711999002' && upA.mconnex_number === '01958338301', 'বাল্ক ইমপোর্টে WhatsApp আর লাইন নেয়, আগের এজেন্টের তথ্য হালনাগাদ করে (দুবার যোগ করে না)');
+  await req(`/sites/${siteId}/agents/${A}/edit`, { name: 'Agent A', number: '01711000001', whatsapp: 'abc', mconnex_number: '', sort_order: '1' });
+  ok(db.prepare('SELECT whatsapp FROM agents WHERE id = ?').get(A).whatsapp === '01711999002', 'ভুল WhatsApp নাম্বার সেভ হয় না');
+  ok((await (await req(`/sites/${siteId}/settings`)).text()).includes('রিসিভড কলের পরে গ্রাহককে SMS'), 'সেটিংসে রিসিভড কলের অংশ আছে');
   const callsHtml = await (await req(`/sites/${siteId}/calls`)).text();
   ok(callsHtml.includes('01810000001') && callsHtml.includes('মিসড কল'), 'মিসড কল ট্যাবে আজকের মিসড কলের নাম্বার দেখা যাচ্ছে');
   for (const p of ['', '/calls?view=all', '/calls?view=answered&q=0181', '/agents', '/callers', '/sms', '/sms?status=sent', '/events', '/settings']) {

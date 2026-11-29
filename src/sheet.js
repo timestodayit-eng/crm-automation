@@ -112,15 +112,15 @@ async function syncSite(siteId, { force = false } = {}) {
       table: 'sms_log',
       cursorCol: 'sheet_sms_cursor',
       sheet: 'SMS',
-      headers: ['ID', 'সাইট', 'কলার', 'অবস্থা', 'এজেন্ট', 'এজেন্টের নাম্বার', 'মিসড কল', 'পাঠানো/সিদ্ধান্ত', 'মেসেজ', 'কারণ'],
-      toRow: (r) => [r.id, site.name, r.caller, SMS_STATUS[r.status] || r.status, r.agent_name || '', r.agent_number || '', r.missed_at || '', r.sent_at || '', r.message || '', r.reason || ''],
+      headers: ['ID', 'সাইট', 'কলার', 'অবস্থা', 'এজেন্ট', 'এজেন্টের নাম্বার', 'কলের সময়', 'পাঠানো/সিদ্ধান্ত', 'মেসেজ', 'কারণ', 'ধরন'],
+      toRow: (r) => [r.id, site.name, r.caller, SMS_STATUS[r.status] || r.status, r.agent_name || '', r.agent_number || '', r.missed_at || '', r.sent_at || '', r.message || '', r.reason || '', r.kind === 'received' ? 'রিসিভড কল' : 'মিসড কল'],
     });
     const voiceRows = await syncLog(site, {
       table: 'voice_log',
       cursorCol: 'sheet_voice_cursor',
       sheet: 'ভয়েস কল',
-      headers: ['ID', 'সাইট', 'কলার', 'অবস্থা', 'ফলাফল', 'শুনেছে (সেকেন্ড)', 'মিসড কল', 'কল/সিদ্ধান্ত', 'কারণ'],
-      toRow: (r) => [r.id, site.name, r.caller, VOICE_STATUS[r.status] || r.status, CALL_RESULT[r.call_status] || r.call_status || '', r.duration || '', r.missed_at || '', r.sent_at || '', r.reason || ''],
+      headers: ['ID', 'সাইট', 'কলার', 'অবস্থা', 'ফলাফল', 'শুনেছে (সেকেন্ড)', 'কলের সময়', 'কল/সিদ্ধান্ত', 'কারণ', 'ধরন'],
+      toRow: (r) => [r.id, site.name, r.caller, VOICE_STATUS[r.status] || r.status, CALL_RESULT[r.call_status] || r.call_status || '', r.duration || '', r.missed_at || '', r.sent_at || '', r.reason || '', r.kind === 'received' ? 'রিসিভড কলের ফলোআপ' : 'মিসড কল'],
     });
     const msg = `ঠিক আছে — ${calls}টি কল, ${smsRows}টি SMS, ${voiceRows}টি ভয়েস কলের সারি পাঠানো হয়েছে`;
     d.prepare('UPDATE sites SET sheet_last_sync = ?, sheet_last_status = ? WHERE id = ?').run(time.now(), msg, siteId);

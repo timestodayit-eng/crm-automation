@@ -4,7 +4,9 @@ const Database = require('better-sqlite3');
 const time = require('./time');
 
 const DEFAULT_TEMPLATE =
-  'আন্তরিকভাবে দুঃখিত, আপনার কলটি ধরতে পারিনি। আমাদের প্রতিনিধি {agent_name} আপনাকে সাহায্য করবেন, কল করুন: {agent_number} - {site_name}';
+  'আন্তরিকভাবে দুঃখিত, আপনার কলটি ধরতে পারিনি। আমাদের প্রতিনিধি {agent_name} আপনাকে সাহায্য করবেন। কল: {agent_number}, WhatsApp: {agent_whatsapp} - {site_name}';
+const DEFAULT_RECEIVED_TEMPLATE =
+  '{site_name}-এ কল করার জন্য ধন্যবাদ। আপনার সাথে কথা বলেছেন {agent_name}। যেকোনো প্রয়োজনে সরাসরি যোগাযোগ করুন — কল: {agent_number}, WhatsApp: {agent_whatsapp}';
 
 // প্রতিটা সাইটের যেসব সেটিংস প্যানেল থেকে বদলানো যায়, তার তালিকা ও ডিফল্ট মান
 const SITE_SETTINGS = [
@@ -41,7 +43,14 @@ const SITE_SETTINGS = [
   { key: 'sheet_enabled', label: 'Google Sheet-এ ব্যাকআপ চালু', type: 'bool', def: 0, help: 'চালু থাকলে সব কল, SMS আর ভয়েস কলের তথ্য প্রায় ৫ মিনিট পর পর Google Sheet-এ কপি হবে' },
   { key: 'sheet_webhook_url', label: 'Google Sheet স্ক্রিপ্টের Web App URL', type: 'url', def: '', help: 'Sheet-এ স্ক্রিপ্ট বসিয়ে Deploy করলে যে https://script.google.com/macros/s/.../exec লিংক পাবেন — উপরের "সেটআপ গাইড ও স্ক্রিপ্ট খুলুন" বোতামে ধাপগুলো আছে' },
   { key: 'sheet_secret', label: 'Google Sheet গোপন কোড', type: 'secret', def: '', help: 'স্ক্রিপ্টের SECRET-এ যা লিখেছেন, হুবহু সেটাই' },
-  { key: 'sms_template', label: 'SMS-এর লেখা', type: 'textarea', def: DEFAULT_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {site_name} {hotline} {caller}' },
+  { key: 'sms_template', label: 'SMS-এর লেখা', type: 'textarea', def: DEFAULT_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {agent_whatsapp} {site_name} {hotline} {caller} — এজেন্টের WhatsApp দেওয়া না থাকলে {agent_whatsapp}-এ তাঁর ফোন নাম্বার বসে' },
+  { key: 'received_sms_enabled', label: 'রিসিভড কলের পরে গ্রাহককে SMS', type: 'bool', def: 0, help: 'যে অফিসার কল ধরেছেন, গ্রাহককে তাঁর নাম, ফোন আর WhatsApp পাঠানো হবে। এজন্য এজেন্ট তালিকায় প্রত্যেক অফিসারের "mConnex লাইন" দেওয়া থাকতে হবে' },
+  { key: 'received_sms_template', label: 'রিসিভড কলের SMS-এর লেখা', type: 'textarea', def: DEFAULT_RECEIVED_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {agent_whatsapp} {site_name} {hotline} {caller}' },
+  { key: 'received_sms_delay_minutes', label: 'কল শেষের কত মিনিট পরে SMS যাবে', type: 'int', def: 2, min: 0, max: 240 },
+  { key: 'received_cooldown_days', label: 'একই গ্রাহককে আবার রিসিভড-কলের SMS/কলের আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365 },
+  { key: 'received_voice_enabled', label: 'রিসিভড কলের পরে ফলোআপ ভয়েস কল', type: 'bool', def: 0, help: 'ভয়েস কলের Token আর Caller ID (ভয়েস কল অংশে) ব্যবহার হবে' },
+  { key: 'received_voice_audio_id', label: 'ফলোআপ কলের অডিও ID', type: 'text', def: '', help: 'খালি রাখলে মিসড কলের অডিওটাই বাজবে। আলাদা অডিও "অডিও আপলোড ও বাছাই" পেজে আপলোড করে তার ID দিন' },
+  { key: 'received_voice_delay_minutes', label: 'কল শেষের কত মিনিট পরে ফলোআপ ভয়েস কল', type: 'int', def: 45, min: 0, max: 600, help: 'মিটিংয়ের প্রস্তাব: ৩০ মিনিট থেকে ১ ঘণ্টা' },
   {
     key: 'sms_provider',
     label: 'SMS কোম্পানি',
@@ -151,6 +160,7 @@ function init(dbPath) {
       site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
       caller TEXT NOT NULL,
       status TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'missed',
       reason TEXT,
       provider_call_id TEXT,
       call_status TEXT,
@@ -183,6 +193,14 @@ function init(dbPath) {
   if (!existing.has('baseline_at')) db.exec('ALTER TABLE sites ADD COLUMN baseline_at TEXT');
   for (const col of ['last_ok_end', 'next_poll_at', 'next_sweep_at', 'sheet_sms_cursor', 'sheet_voice_cursor', 'sheet_last_sync', 'sheet_last_status']) {
     if (!existing.has(col)) db.exec(`ALTER TABLE sites ADD COLUMN ${col} TEXT`);
+  }
+  const agentCols = new Set(db.prepare('PRAGMA table_info(agents)').all().map((c) => c.name));
+  if (!agentCols.has('whatsapp')) db.exec('ALTER TABLE agents ADD COLUMN whatsapp TEXT');
+  if (!agentCols.has('mconnex_number')) db.exec('ALTER TABLE agents ADD COLUMN mconnex_number TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_agents_line ON agents(site_id, mconnex_number)');
+  for (const table of ['sms_log', 'voice_log']) {
+    const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    if (!cols.has('kind')) db.exec(`ALTER TABLE ${table} ADD COLUMN kind TEXT NOT NULL DEFAULT 'missed'`);
   }
   if (!existing.has('sheet_calls_rowid')) db.exec('ALTER TABLE sites ADD COLUMN sheet_calls_rowid INTEGER NOT NULL DEFAULT 0');
 
@@ -239,4 +257,4 @@ function logEvent(siteId, level, message) {
   get().prepare('DELETE FROM events WHERE id <= (SELECT MAX(id) - 2000 FROM events)').run();
 }
 
-module.exports = { init, get, logEvent, backupIfDue, SITE_SETTINGS, DEFAULT_TEMPLATE };
+module.exports = { init, get, logEvent, backupIfDue, SITE_SETTINGS, DEFAULT_TEMPLATE, DEFAULT_RECEIVED_TEMPLATE };

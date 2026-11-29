@@ -207,7 +207,7 @@ ${s.sheet_webhook_url ? `<p class="help">এখনো পাঠানো বা�
     return `<div class="scroll"><table><tr><th>কলার</th><th>অবস্থা</th><th>এজেন্ট</th><th>মিসড কল</th><th>পাঠানো/সিদ্ধান্ত</th><th>মেসেজ / কারণ</th>${actions ? '<th></th>' : ''}</tr>
 ${rows
   .map(
-    (r) => `<tr><td class="nowrap">${esc(r.caller)}</td><td>${statusPill(r.status)}</td>
+    (r) => `<tr><td class="nowrap">${esc(r.caller)}${r.kind === 'received' ? '<br><span class="pill blue">রিসিভড কল</span>' : ''}</td><td>${statusPill(r.status)}</td>
 <td>${r.agent_name ? `${esc(r.agent_name)}<br><span class="muted">${esc(r.agent_number)}</span>` : '—'}</td>
 <td class="nowrap">${esc(r.missed_at || '—')}${r.status === 'queued' ? `<br><span class="muted">যাবে ${esc(r.due_at)} এর পরে</span>` : ''}</td>
 <td class="nowrap">${esc(r.sent_at || '—')}</td>
@@ -411,6 +411,7 @@ ${callers ? `<div class="card"><h2>Caller ID (কোন নাম্বার �
     const msg = sms.render(req.site.sms_template, {
       agent_name: agent ? agent.name : 'টেস্ট এজেন্ট',
       agent_number: agent ? agent.number : '01XXXXXXXXX',
+      agent_whatsapp: agent ? agent.whatsapp || agent.number : '01XXXXXXXXX',
       site_name: req.site.name,
       hotline: String(req.site.hotlines).split(/[,\s]+/)[0] || '',
       caller: number,
@@ -554,48 +555,85 @@ ${
     const agents = db
       .prepare(
         `SELECT a.*, (SELECT COUNT(*) FROM callers c WHERE c.agent_id = a.id) callers,
-           (SELECT COUNT(*) FROM sms_log l WHERE l.agent_id = a.id AND l.status = 'sent') sent
+           (SELECT COUNT(*) FROM sms_log l WHERE l.agent_id = a.id AND l.status = 'sent') sent,
+           (SELECT COUNT(*) FROM calls k WHERE k.site_id = a.site_id AND a.mconnex_number IS NOT NULL AND a.mconnex_number != '' AND k.called = a.mconnex_number AND UPPER(k.status) = 'ANSWERED') answered
          FROM agents a WHERE a.site_id = ? ORDER BY a.sort_order, a.id`
       )
       .all(s.id);
+    // mConnex-এর রিসিভড কলে যে লাইনগুলো দেখা গেছে কিন্তু কোনো এজেন্টের সাথে জোড়া নেই
+    const unmatched = db
+      .prepare(
+        `SELECT k.called line, COUNT(*) n, MAX(k.call_date) last FROM calls k
+         WHERE k.site_id = ? AND UPPER(k.status) = 'ANSWERED' AND k.called != ''
+           AND k.called NOT IN (SELECT mconnex_number FROM agents WHERE site_id = ? AND mconnex_number IS NOT NULL AND mconnex_number != '')
+         GROUP BY k.called ORDER BY n DESC LIMIT 60`
+      )
+      .all(s.id, s.id)
+      .filter((u) => !String(s.hotlines || '').split(/[,\s]+/).map(sms.localNumber).includes(u.line)); // হটলাইন নিজে অফিসারের লাইন নয়
     const rows = agents
       .map(
         (a, i) => `<tr><td>${i + 1}</td>
 <td><form method="post" action="/sites/${s.id}/agents/${a.id}/edit" class="row" style="flex-wrap:nowrap">
-<input type="text" name="name" value="${esc(a.name)}" style="min-width:120px"><input type="text" name="number" value="${esc(a.number)}" style="min-width:130px">
-<input type="number" name="sort_order" value="${a.sort_order}" title="ক্রম" style="width:70px"><button class="btn small ghost">সেভ</button></form></td>
+<input type="text" name="name" value="${esc(a.name)}" title="নাম" style="min-width:120px"><input type="text" name="number" value="${esc(a.number)}" title="ফোন" style="min-width:125px">
+<input type="text" name="whatsapp" value="${esc(a.whatsapp || '')}" placeholder="WhatsApp" title="WhatsApp (খালি থাকলে ফোন নাম্বারই)" style="min-width:125px">
+<input type="text" name="mconnex_number" value="${esc(a.mconnex_number || '')}" placeholder="mConnex লাইন" title="mConnex-এ এই অফিসারের লাইন" style="min-width:125px">
+<input type="number" name="sort_order" value="${a.sort_order}" title="ক্রম" style="width:64px"><button class="btn small ghost">সেভ</button></form></td>
 <td>${a.active ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}</td>
-<td>${a.callers}</td><td>${a.sent}</td>
+<td>${a.callers}</td><td>${a.sent}</td><td>${a.mconnex_number ? a.answered : '—'}</td>
 <td><div class="row" style="flex-wrap:nowrap"><form method="post" action="/sites/${s.id}/agents/${a.id}/toggle"><button class="btn small ${a.active ? 'ghost' : ''}">${a.active ? 'বন্ধ করুন' : 'চালু করুন'}</button></form>
 <form method="post" action="/sites/${s.id}/agents/${a.id}/delete" onsubmit="return confirm('এই এজেন্টকে মুছে ফেলবেন? তার কলাররা পরের বার নতুন এজেন্ট পাবেন।')"><button class="btn small danger">মুছুন</button></form></div></td></tr>`
       )
       .join('');
+    const agentOpts = agents.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+    const unmatchedCard = unmatched.length
+      ? `<div class="card"><h2>যে লাইনগুলো কোনো এজেন্টের সাথে জোড়া নেই</h2>
+<p class="help">mConnex-এর রিসিভড কলে এই নাম্বারগুলোতে কল ধরা হয়েছে (প্রতিটা সাধারণত একজন অফিসারের লাইন)। কোন অফিসারের লাইন সেটা বেছে "জোড়া দিন" চাপুন — তখন থেকে তাঁর ধরা কলের গ্রাহক তাঁর নামে থাকবে, আর রিসিভড-কলের SMS-এ তাঁর তথ্য যাবে।</p>
+<div class="scroll"><table><tr><th>mConnex লাইন</th><th>রিসিভড কল</th><th>শেষ কল</th><th></th></tr>${unmatched
+          .map(
+            (u) => `<tr><td class="nowrap">${esc(u.line)}</td><td>${u.n}</td><td class="nowrap">${esc(u.last)}</td>
+<td>${agents.length ? `<form method="post" action="/sites/${s.id}/agents/link-line" class="row" style="flex-wrap:nowrap"><input type="hidden" name="line" value="${esc(u.line)}"><select name="agent_id">${agentOpts}</select><button class="btn small">জোড়া দিন</button></form>` : ''}</td></tr>`
+          )
+          .join('')}</table></div></div>`
+      : '';
     render(
       req,
       res,
       'এজেন্ট',
       `${siteTabs(s, '/agents')}
-<div class="card"><h2>এজেন্ট তালিকা</h2><p class="help">রাউন্ড রবিনে নতুন কলাররা ক্রম অনুযায়ী একজন একজন করে এজেন্ট পান। একবার যে কলার যে এজেন্ট পেয়েছেন, পরেও তিনিই পাবেন। কোনো এজেন্ট বন্ধ করলে তার কলাররা পরের মিসড কলে নতুন একজন সক্রিয় এজেন্ট পাবেন।</p>
-<div class="scroll"><table><tr><th>#</th><th>নাম · নাম্বার · ক্রম</th><th>অবস্থা</th><th>কলার</th><th>SMS গেছে</th><th></th></tr>${rows || '<tr><td colspan="6" class="muted">কোনো এজেন্ট নেই</td></tr>'}</table></div></div>
+<div class="card"><h2>এজেন্ট তালিকা</h2><p class="help">রাউন্ড রবিনে নতুন কলাররা ক্রম অনুযায়ী একজন একজন করে এজেন্ট পান। একবার যে কলার যে এজেন্ট পেয়েছেন, পরেও তিনিই পাবেন। কোনো এজেন্ট বন্ধ করলে তার কলাররা পরের মিসড কলে নতুন একজন সক্রিয় এজেন্ট পাবেন।
+<b>mConnex লাইন</b> দেওয়া থাকলে সেই অফিসার যে কল ধরেন, সেই গ্রাহক তাঁর নামে চলে যায়। <b>WhatsApp</b> খালি থাকলে SMS-এ তাঁর ফোন নাম্বারই WhatsApp হিসেবে বসে।</p>
+<div class="scroll"><table><tr><th>#</th><th>নাম · ফোন · WhatsApp · mConnex লাইন · ক্রম</th><th>অবস্থা</th><th>কলার</th><th>SMS গেছে</th><th>কল ধরেছেন</th><th></th></tr>${rows || '<tr><td colspan="7" class="muted">কোনো এজেন্ট নেই</td></tr>'}</table></div></div>
+${unmatchedCard}
 <div class="form-grid"><div class="card"><h2>একজন এজেন্ট যোগ</h2><form method="post" action="/sites/${s.id}/agents">
-<label class="f"><span>নাম</span><input type="text" name="name" required></label><label class="f"><span>নাম্বার</span><input type="text" name="number" placeholder="01XXXXXXXXX" required></label>
+<label class="f"><span>নাম</span><input type="text" name="name" required></label><label class="f"><span>ফোন নাম্বার</span><input type="text" name="number" placeholder="01XXXXXXXXX" required></label>
+<label class="f"><span>WhatsApp (ঐচ্ছিক)</span><input type="text" name="whatsapp" placeholder="খালি থাকলে ফোন নাম্বারই"></label>
+<label class="f"><span>mConnex লাইন (ঐচ্ছিক)</span><input type="text" name="mconnex_number" placeholder="mConnex-এ এই অফিসারের লাইন"></label>
 <button class="btn">যোগ করুন</button></form></div>
 <div class="card"><h2>একসাথে অনেক এজেন্ট যোগ</h2><form method="post" action="/sites/${s.id}/agents/bulk">
-<label class="f"><span>প্রতি লাইনে একজন: নাম, নাম্বার</span><textarea name="list" rows="8" placeholder="রহিম, 01711000001&#10;করিম, 01811000002"></textarea>
-<div class="help">Google Sheet বা Excel থেকে দুই কলাম কপি করে পেস্ট করলেও চলবে।</div></label><button class="btn">সব যোগ করুন</button></form></div></div>`
+<label class="f"><span>প্রতি লাইনে একজন: নাম, ফোন, WhatsApp, mConnex লাইন</span><textarea name="list" rows="8" placeholder="রহিম, 01711000001, 01711000001, 01958338342&#10;করিম, 01811000002"></textarea>
+<div class="help">WhatsApp আর mConnex লাইন ঐচ্ছিক — শুধু নাম আর ফোন দিলেও চলবে। Google Sheet বা Excel থেকে কলামগুলো কপি করে পেস্ট করলেও চলবে। আগে থেকে থাকা ফোন নাম্বারের এজেন্টের তথ্য হালনাগাদ হবে, নতুন করে যোগ হবে না।</div></label><button class="btn">সব যোগ করুন</button></form></div></div>`
     );
   });
 
   const cleanNumber = (n) => sms.localNumber(n);
+  // ঐচ্ছিক নাম্বার: খালি → null, ভুল → false
+  const optionalLine = (v) => {
+    const raw = String(v || '').trim();
+    if (!raw) return null;
+    const n = cleanNumber(raw);
+    return /^[\d\s+()-]+$/.test(raw) && /^\d{10,13}$/.test(n) ? n : false;
+  };
   app.post('/sites/:id/agents', loadSite, (req, res) => {
     const name = String(req.body.name || '').trim().slice(0, 60);
     const number = cleanNumber(req.body.number);
-    if (!name || !sms.isMobile(number)) {
-      flash(req, 'err', 'নাম আর সঠিক মোবাইল নাম্বার দিন');
+    const whatsapp = optionalLine(req.body.whatsapp);
+    const line = optionalLine(req.body.mconnex_number);
+    if (!name || !sms.isMobile(number) || whatsapp === false || line === false) {
+      flash(req, 'err', 'নাম আর সঠিক মোবাইল নাম্বার দিন (WhatsApp আর mConnex লাইন দিলে সেগুলোও সঠিক নাম্বার হতে হবে)');
       return back(req, res, '/agents');
     }
     const max = db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM agents WHERE site_id = ?').get(req.site.id).m;
-    db.prepare('INSERT INTO agents (site_id, name, number, sort_order, created_at) VALUES (?, ?, ?, ?, ?)').run(req.site.id, name, number, max + 1, time.now());
+    db.prepare('INSERT INTO agents (site_id, name, number, whatsapp, mconnex_number, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(req.site.id, name, number, whatsapp, line, max + 1, time.now());
     flash(req, 'ok', `${name} যোগ হয়েছে`);
     back(req, res, '/agents');
   });
@@ -603,25 +641,44 @@ ${
   app.post('/sites/:id/agents/bulk', loadSite, (req, res) => {
     const lines = String(req.body.list || '').split(/\r?\n/);
     let max = db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM agents WHERE site_id = ?').get(req.site.id).m;
-    const ins = db.prepare('INSERT INTO agents (site_id, name, number, sort_order, created_at) VALUES (?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO agents (site_id, name, number, whatsapp, mconnex_number, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const existing = db.prepare('SELECT id FROM agents WHERE site_id = ? AND number = ?');
+    const upd = db.prepare('UPDATE agents SET name = ?, whatsapp = COALESCE(?, whatsapp), mconnex_number = COALESCE(?, mconnex_number) WHERE id = ?');
     let added = 0;
+    let updated = 0;
     const bad = [];
     db.transaction(() => {
       for (const line of lines) {
         if (!line.trim()) continue;
         const parts = line.split(/[,\t;|]+/).map((p) => p.trim()).filter(Boolean);
-        const numIdx = parts.findIndex((p) => sms.isMobile(p));
-        if (numIdx === -1) {
+        // নাম্বারগুলো ক্রম অনুযায়ী: ফোন, WhatsApp, mConnex লাইন
+        const nums = parts.filter((p) => /^\+?\d[\d\s-]{8,}$/.test(p)).map(cleanNumber);
+        const name = parts.filter((p) => !/^\+?\d[\d\s-]{8,}$/.test(p)).join(' ').slice(0, 60);
+        if (!nums.length || !sms.isMobile(nums[0])) {
           bad.push(line.trim());
           continue;
         }
-        const number = cleanNumber(parts[numIdx]);
-        const name = parts.filter((_, i) => i !== numIdx).join(' ').slice(0, 60) || number;
-        ins.run(req.site.id, name, number, ++max, time.now());
-        added++;
+        const [number, whatsapp = null, mline = null] = nums;
+        const found = existing.get(req.site.id, number);
+        if (found) {
+          upd.run(name || number, whatsapp, mline, found.id);
+          updated++;
+        } else {
+          ins.run(req.site.id, name || number, number, whatsapp, mline, ++max, time.now());
+          added++;
+        }
       }
     })();
-    flash(req, bad.length ? 'err' : 'ok', `${added} জন এজেন্ট যোগ হয়েছে${bad.length ? `। এই লাইনগুলোতে সঠিক নাম্বার পাওয়া যায়নি: ${bad.slice(0, 5).join(' / ')}` : ''}`);
+    flash(req, bad.length ? 'err' : 'ok', `${added} জন এজেন্ট যোগ হয়েছে${updated ? `, ${updated} জনের তথ্য হালনাগাদ হয়েছে` : ''}${bad.length ? `। এই লাইনগুলোতে সঠিক নাম্বার পাওয়া যায়নি: ${bad.slice(0, 5).join(' / ')}` : ''}`);
+    back(req, res, '/agents');
+  });
+
+  app.post('/sites/:id/agents/link-line', loadSite, (req, res) => {
+    const line = optionalLine(req.body.line);
+    const agent = db.prepare('SELECT * FROM agents WHERE id = ? AND site_id = ?').get(Number(req.body.agent_id), req.site.id);
+    if (!line || !agent) return back(req, res, '/agents');
+    db.prepare('UPDATE agents SET mconnex_number = ? WHERE id = ?').run(line, agent.id);
+    flash(req, 'ok', `${line} লাইনটা ${agent.name}-এর সাথে জোড়া দেওয়া হয়েছে`);
     back(req, res, '/agents');
   });
 
@@ -634,15 +691,19 @@ ${
   app.post('/sites/:id/agents/:aid/edit', loadSite, (req, res) => {
     const a = agentOf(req);
     const number = cleanNumber(req.body.number);
-    if (a && req.body.name && sms.isMobile(number)) {
-      db.prepare('UPDATE agents SET name = ?, number = ?, sort_order = ? WHERE id = ?').run(
+    const whatsapp = optionalLine(req.body.whatsapp);
+    const line = optionalLine(req.body.mconnex_number);
+    if (a && req.body.name && sms.isMobile(number) && whatsapp !== false && line !== false) {
+      db.prepare('UPDATE agents SET name = ?, number = ?, whatsapp = ?, mconnex_number = ?, sort_order = ? WHERE id = ?').run(
         String(req.body.name).trim().slice(0, 60),
         number,
+        whatsapp,
+        line,
         Number(req.body.sort_order) || 0,
         a.id
       );
       flash(req, 'ok', 'সেভ হয়েছে');
-    } else flash(req, 'err', 'নাম আর সঠিক মোবাইল নাম্বার দিন');
+    } else flash(req, 'err', 'নাম আর সঠিক মোবাইল নাম্বার দিন (WhatsApp আর mConnex লাইন দিলে সেগুলোও সঠিক নাম্বার হতে হবে)');
     back(req, res, '/agents');
   });
   app.post('/sites/:id/agents/:aid/delete', loadSite, (req, res) => {
@@ -718,7 +779,7 @@ ${c.agent_id && !c.agent_active ? '<div class="help" style="color:var(--amber)">
     const table = rows.length
       ? `<div class="scroll"><table><tr><th>কলার</th><th>অবস্থা</th><th>ফলাফল</th><th>মিসড কল</th><th>কল/সিদ্ধান্ত</th><th>কারণ</th><th></th></tr>${rows
           .map(
-            (r) => `<tr><td class="nowrap">${esc(r.caller)}</td><td>${voicePill(r.status)}</td>
+            (r) => `<tr><td class="nowrap">${esc(r.caller)}${r.kind === 'received' ? '<br><span class="pill blue">ফলোআপ</span>' : ''}</td><td>${voicePill(r.status)}</td>
 <td>${callPill(r.call_status)}${r.duration ? `<div class="help">${r.duration} সেকেন্ড</div>` : ''}</td>
 <td class="nowrap">${esc(r.missed_at || '—')}${r.status === 'queued' ? `<br><span class="muted">যাবে ${esc(r.due_at)} এর পরে</span>` : ''}</td>
 <td class="nowrap">${esc(r.sent_at || '—')}</td><td><div class="msg">${esc(r.reason || '')}</div></td>
@@ -819,6 +880,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
       ['SMS কোম্পানি', ['sms_provider', 'sms_api_url', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
       ['SMS-এর লেখা', ['sms_template']],
+      ['রিসিভড কল', ['received_sms_enabled', 'received_sms_template', 'received_sms_delay_minutes', 'received_cooldown_days', 'received_voice_enabled', 'received_voice_audio_id', 'received_voice_delay_minutes']],
       ['Google Sheet ব্যাকআপ', ['sheet_enabled', 'sheet_webhook_url', 'sheet_secret']],
       ['ভয়েস কল', ['voice_enabled', 'voice_api_url', 'voice_api_token', 'voice_caller_id', 'voice_audio_id', 'voice_delay_minutes', 'voice_cooldown_days', 'voice_max_per_run']],
     ];
