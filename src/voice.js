@@ -14,6 +14,8 @@ const ERRORS = {
   2005: 'Caller ID ভুল বা বন্ধ — "Caller ID ও অডিও তালিকা" থেকে সঠিক ID নিন',
   2006: 'নাম্বারটা সঠিক বাংলাদেশি মোবাইল নাম্বার নয়',
   2007: 'অডিও ID ভুল বা এখনো অনুমোদিত হয়নি',
+  2008: 'OTP কোড ভুল (৪–১০ সংখ্যার হতে হবে)',
+  2009: 'অডিও ফাইল চলবে না — শুধু MP3 বা WAV, সর্বোচ্চ ১০ MB',
   3000: 'ভয়েস ব্যালেন্স শেষ — রিচার্জ করুন',
   3001: 'ভয়েস অ্যাকাউন্ট চালু নেই বা অনুমোদনের অপেক্ষায়',
   3002: 'অ্যাকাউন্টে কোনো রেট/ট্যারিফ সেট করা নেই — Softcents-কে জানান',
@@ -77,9 +79,17 @@ function plain(text) {
     .slice(0, 160);
 }
 
+// ওদের ত্রুটির উত্তরে "errors" অংশে বিস্তারিত কারণ থাকে (যেমন কোন ঘর ভুল)
+function details(body) {
+  if (!body || !body.errors || typeof body.errors !== 'object') return '';
+  return Object.values(body.errors).flat().map(String).join(' ').slice(0, 300);
+}
+
 function explain(res, text, body) {
   const code = body ? Number(body.code) : NaN;
-  const theirs = (body && body.message) || `HTTP ${res.status}${plain(text) ? ` — ${plain(text)}` : ''}`;
+  const more = details(body);
+  const msg = (body && body.message) || `HTTP ${res.status}${plain(text) ? ` — ${plain(text)}` : ''}`;
+  const theirs = more && !msg.includes(more) ? `${msg} — ${more}` : msg;
   const ours = ERRORS[code];
   const error = `ভয়েস: ${ours ? `${ours} (${theirs})` : theirs}${Number.isFinite(code) ? ` [কোড ${code}]` : ''}`;
   const retry = RETRY.has(code) || (!Number.isFinite(code) && res.status >= 500);
@@ -183,25 +193,41 @@ async function uploadAudio(site, { name, buffer, filename, mimetype }) {
       const d = body.data || {};
       return { ok: true, id: d.id, approval: d.approval || d.status || '' };
     }
-    const msg = body && body.errors ? Object.values(body.errors).flat().join(' ') : '';
-    const e = explain(res, text, body).error;
-    return { ok: false, error: msg ? `${e} — ${msg}` : e };
+    return { ok: false, error: explain(res, text, body).error };
   } catch (e) {
     return { ok: false, error: `ভয়েস সার্ভারে পৌঁছানো যায়নি: ${e.cause?.code || e.message}` };
   }
 }
 
-// সাম্প্রতিক কলের অবস্থা (ধরেছে/ধরেনি) — id → { status, duration }
-async function recentStatuses(site) {
-  const r = await getJson(site, '/calls?per_page=100');
-  if (!r.ok) return r;
+// কলের অবস্থা (ধরেছে/ধরেনি, কত সেকেন্ড, খরচ) — id → { status, duration, billDuration, cost }
+// ওদের কল ইতিহাস নতুন থেকে পুরনো ক্রমে পাতায় পাতায় আসে। যে কলগুলোর ফল জানা দরকার (ids),
+// সেগুলো সব পাওয়া না যাওয়া পর্যন্ত (সর্বোচ্চ maxPages পাতা) পরের পাতা দেখা হয়।
+async function statuses(site, ids = [], { maxPages = 10 } = {}) {
+  const want = new Set(ids.map(String));
   const map = new Map();
-  for (const x of r.body.data || []) {
-    const v = { status: x.status, duration: Number(x.duration) || 0 };
-    if (x.id !== undefined) map.set(String(x.id), v);
-    if (x.uuid) map.set(String(x.uuid), v);
+  for (let page = 1; page <= maxPages; page++) {
+    const r = await getJson(site, `/calls?per_page=100&page=${page}`);
+    if (!r.ok) return page === 1 ? r : { ok: true, map };
+    const rows = Array.isArray(r.body.data) ? r.body.data : [];
+    for (const x of rows) {
+      const v = {
+        status: x.status,
+        duration: Number(x.duration) || 0,
+        billDuration: Number(x.bill_duration) || 0,
+        cost: x.cost !== undefined && x.cost !== null && x.cost !== '' ? String(x.cost) : null,
+      };
+      for (const k of [x.id, x.uuid]) {
+        if (k === undefined || k === null) continue;
+        map.set(String(k), v);
+        want.delete(String(k));
+      }
+    }
+    const meta = r.body.meta || {};
+    const last = Number(meta.last_page) || (rows.length < 100 ? page : Infinity);
+    if (!want.size || !rows.length || page >= last) break;
   }
   return { ok: true, map };
 }
+const recentStatuses = (site) => statuses(site, [], { maxPages: 1 });
 
-module.exports = { call, balance, lists, listAll, uploadAudio, recentStatuses, missingConfig, baseUrl, CALL_STATUS, FINAL_STATUS };
+module.exports = { call, balance, lists, listAll, uploadAudio, statuses, recentStatuses, missingConfig, baseUrl, CALL_STATUS, FINAL_STATUS };

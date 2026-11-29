@@ -202,6 +202,9 @@ function init(dbPath) {
     const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     if (!cols.has('kind')) db.exec(`ALTER TABLE ${table} ADD COLUMN kind TEXT NOT NULL DEFAULT 'missed'`);
   }
+  const voiceCols = new Set(db.prepare('PRAGMA table_info(voice_log)').all().map((c) => c.name));
+  if (!voiceCols.has('cost')) db.exec('ALTER TABLE voice_log ADD COLUMN cost TEXT');
+  if (!voiceCols.has('bill_duration')) db.exec('ALTER TABLE voice_log ADD COLUMN bill_duration INTEGER');
   if (!existing.has('sheet_calls_rowid')) db.exec('ALTER TABLE sites ADD COLUMN sheet_calls_rowid INTEGER NOT NULL DEFAULT 0');
 
   // SMS আর ভয়েস লগের প্রতিটা সারিতে একটা ক্রমিক সংস্করণ (sheet_rev) — যোগ বা বদল হলেই বাড়ে,

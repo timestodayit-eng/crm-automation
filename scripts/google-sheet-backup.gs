@@ -34,6 +34,10 @@ function doPost(e) {
     if (sh.getLastRow() === 0 && headers.length) {
       sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
       sh.setFrozenRows(1);
+    } else if (headers.length > sh.getLastColumn()) {
+      // নতুন কলাম যোগ হলে পুরনো Sheet-এর শিরোনামেও বসিয়ে দেয়
+      const from = sh.getLastColumn() + 1;
+      sh.getRange(1, from, 1, headers.length - from + 1).setValues([headers.slice(from - 1)]).setFontWeight('bold');
     }
     if (!rows.length) return out({ ok: true, appended: 0, updated: 0 });
 

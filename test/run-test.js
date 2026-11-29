@@ -154,12 +154,18 @@ async function main() {
         return send(201, { status: 'success', code: 1000, message: 'Voice Call Submitted Successfully', data: { id, uuid: `u-${id}`, caller_id: b.caller_id, audio_id: b.audio_id, phone_number: '+88' + b.phone_number, status: 'initiated' } });
       }
       if (url.pathname === '/api/calls' && req.method === 'GET') {
-        return send(200, { status: 'success', code: 1003, data: [...voiceMock.history].map(([id, v]) => ({ id: Number(id), status: v.status, duration: v.duration || 0 })) });
+        // আসল API-র মতো: নতুন থেকে পুরনো, পাতায় পাতায়, meta.last_page সহ
+        const all = [...voiceMock.history].map(([id, v]) => ({ id: Number(id), status: v.status, duration: v.duration || 0, bill_duration: v.duration ? 30 : 0, cost: v.cost || '0.00' })).reverse();
+        const per = Number(url.searchParams.get('per_page')) || 15;
+        const page = Number(url.searchParams.get('page')) || 1;
+        voiceMock.pagesRead = (voiceMock.pagesRead || 0) + 1;
+        return send(200, { status: 'success', code: 1003, data: all.slice((page - 1) * per, page * per), meta: { current_page: page, last_page: Math.max(1, Math.ceil(all.length / per)), total: all.length } });
       }
       if (url.pathname === '/api/account/balance') return send(200, { status: 'success', code: 1002, data: { balance: 1500.5, pulse_rate: 0.45, pulse_duration: 30 } });
       if (url.pathname === '/api/callers') return send(200, { status: 'success', data: [{ id: 1, caller_number: '09617510210', enabled: true }] });
       if (url.pathname === '/api/audio' && req.method === 'POST') {
         const ok = /multipart\/form-data/.test(req.headers['content-type'] || '') && /name="type"\r\n\r\nupload/.test(body) && /filename="[^"]+\.mp3"/.test(body) && body.includes('FAKE-MP3');
+        if (/filename="[^"]+\.ogg"/.test(body)) return send(422, { status: 'error', code: 2009, message: 'Unsupported Audio Format or Size Limit', errors: { file: ['The file must be a file of type: mp3, wav.'] } });
         if (!ok) return send(422, { status: 'error', code: 2004, message: 'Validation failed', errors: { file: ['The file field is required.'] } });
         const nm = /name="name"\r\n\r\n([^\r]*)/.exec(body)[1];
         voiceMock.audios.push({ id: 13, name: nm, duration: 0, type: 'upload', approval: 'pending', conversion_status: 'processing' });
@@ -534,10 +540,16 @@ async function main() {
   const vrow = db.prepare("SELECT * FROM voice_log WHERE caller = '01780000001'").get();
   ok(vrow.status === 'called' && vrow.provider_call_id && vrow.call_status === 'initiated', 'লগে "কল গেছে" আর কল ID রেকর্ড হয়েছে');
   // ফলাফল হালনাগাদ
-  voiceMock.history.set(vrow.provider_call_id, { status: 'completed', duration: 18 });
+  voiceMock.history.set(vrow.provider_call_id, { status: 'completed', duration: 18, cost: '0.45' });
+  // অন্যদের অনেক নতুন কল জমে গেলে আমাদের কলটা ইতিহাসের ২য় পাতায় চলে যায় — তবুও খুঁজে পাওয়া চাই
+  for (let i = 0; i < 120; i++) voiceMock.history.set(String(800000 + i), { status: 'completed', duration: 5 });
+  voiceMock.pagesRead = 0;
   const sync = await engine.syncVoiceStatuses(siteId, { force: true });
   const vrow2 = db.prepare("SELECT * FROM voice_log WHERE caller = '01780000001'").get();
   ok(sync.updated === 1 && vrow2.call_status === 'completed' && vrow2.duration === 18, 'কল ধরেছে কিনা (completed, ১৮ সেকেন্ড) হালনাগাদ হয়েছে');
+  ok(voiceMock.pagesRead === 2, 'কলটা ইতিহাসের ২য় পাতায় থাকলেও পরের পাতা দেখে খুঁজে পেয়েছে, তারপর থেমেছে');
+  ok(vrow2.cost === '0.45' && vrow2.bill_duration === 30, 'কলের খরচ (০.৪৫ টাকা) আর বিল হওয়া সময় রেকর্ড হয়েছে');
+  for (let i = 0; i < 120; i++) voiceMock.history.delete(String(800000 + i));
   // কুলডাউন
   let vBefore = voiceSent.length;
   mock.rows.push(call('01780000001', 'MISSED CALL', 1));
@@ -779,6 +791,9 @@ async function main() {
   ok((await (await req(vl.headers.get('location'))).text()).includes('09617510210'), 'প্যানেলে Caller ID ও অডিও তালিকা দেখায়');
   const sumHtml = await (await req(`/sites/${siteId}`)).text();
   ok(sumHtml.includes('আজ ভয়েস কল গেছে') && !sumHtml.includes('VTOKEN'), 'সারাংশে ভয়েস কলের হিসাব দেখায়, Token দেখায় না');
+  ok(sumHtml.includes('আজ ভয়েস কলের খরচ'), 'সারাংশে আজকের ভয়েস কলের খরচ দেখায়');
+  const badUp = await require('../src/voice').uploadAudio(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), { name: 'x', buffer: Buffer.from('x'), filename: 'x.ogg', mimetype: 'audio/ogg' });
+  ok(!badUp.ok && badUp.error.includes('শুধু MP3 বা WAV') && badUp.error.includes('mp3, wav') && badUp.error.includes('2009'), 'ভুল অডিও ফরম্যাটে Softcents-এর কোড 2009 বাংলায় বোঝায়, ওদের বিস্তারিত কারণসহ');
   ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes('VTOKEN'), 'সেটিংস পেজে ভয়েস Token দেখা যায় না');
   const archHtml = await (await req(`/sites/${siteId}/calls?date=${time.daysAgo(3).slice(0, 10)}`)).text();
   ok(archHtml.includes('জমা থাকা কলের ডেটাবেস') && archHtml.includes('01790000000') && archHtml.includes('দিন অনুযায়ী'), 'মিসড কল ট্যাবে পুরনো দিনের কল আর দিন অনুযায়ী হিসাব দেখায়');

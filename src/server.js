@@ -106,6 +106,7 @@ function createApp() {
       voiceDryToday: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND status = 'dry_run' AND sent_at >= ?", today()),
       voiceQueued: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND status = 'queued'"),
       voiceAnsweredToday: one("SELECT COUNT(*) c FROM voice_log WHERE site_id = ? AND call_status = 'completed' AND sent_at >= ?", today()),
+      voiceCostToday: one("SELECT ROUND(COALESCE(SUM(CAST(cost AS REAL)), 0), 2) c FROM voice_log WHERE site_id = ? AND status = 'called' AND sent_at >= ?", today()),
     };
   }
   function pollingNote(siteId) {
@@ -178,6 +179,7 @@ ${s.dry_run && s.enabled ? `<div class="warn">টেস্ট মোড চা�
 <div class="stat"><b>${st.callers}</b><small>মোট কলার</small></div>
 ${s.voice_enabled ? `<div class="stat"><b>${s.dry_run ? st.voiceDryToday : st.voiceToday}</b><small>${s.dry_run ? 'আজ টেস্ট ভয়েস কল' : 'আজ ভয়েস কল গেছে'}</small></div>
 <div class="stat"><b>${st.voiceAnsweredToday}</b><small>আজ ভয়েস কল ধরেছে</small></div>
+${st.voiceCostToday ? `<div class="stat"><b>${st.voiceCostToday}</b><small>আজ ভয়েস কলের খরচ (টাকা)</small></div>` : ''}
 <div class="stat"><b>${st.voiceQueued}</b><small>ভয়েস কল লাইনে</small></div>` : ''}</div>
 <div class="card"><h2>অবস্থা</h2>${pollingNote(s.id)}<p>শেষ চেক: <b>${esc(s.last_poll_at || 'এখনো হয়নি')}</b><br><span class="muted">${esc(s.last_poll_status || '')}</span>
 ${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক: ${esc(s.next_poll_at.slice(11, 16))}-এর পরে${s.next_sweep_at ? ` · পরের নিরাপত্তা চেক: ${esc(s.next_sweep_at.slice(11, 16))}-এর পরে` : ''}</span>` : ''}</p>
@@ -780,7 +782,7 @@ ${c.agent_id && !c.agent_active ? '<div class="help" style="color:var(--amber)">
       ? `<div class="scroll"><table><tr><th>কলার</th><th>অবস্থা</th><th>ফলাফল</th><th>মিসড কল</th><th>কল/সিদ্ধান্ত</th><th>কারণ</th><th></th></tr>${rows
           .map(
             (r) => `<tr><td class="nowrap">${esc(r.caller)}${r.kind === 'received' ? '<br><span class="pill blue">ফলোআপ</span>' : ''}</td><td>${voicePill(r.status)}</td>
-<td>${callPill(r.call_status)}${r.duration ? `<div class="help">${r.duration} সেকেন্ড</div>` : ''}</td>
+<td>${callPill(r.call_status)}${r.duration ? `<div class="help">${r.duration} সেকেন্ড</div>` : ''}${r.cost && Number(r.cost) > 0 ? `<div class="help">খরচ ${esc(r.cost)} টাকা</div>` : ''}</td>
 <td class="nowrap">${esc(r.missed_at || '—')}${r.status === 'queued' ? `<br><span class="muted">যাবে ${esc(r.due_at)} এর পরে</span>` : ''}</td>
 <td class="nowrap">${esc(r.sent_at || '—')}</td><td><div class="msg">${esc(r.reason || '')}</div></td>
 <td>${r.status === 'failed' ? `<form method="post" action="/sites/${s.id}/voice/${r.id}/retry"><button class="btn small ghost">আবার চেষ্টা</button></form>` : r.status === 'queued' ? `<form method="post" action="/sites/${s.id}/voice/${r.id}/cancel"><button class="btn small ghost">বাতিল</button></form>` : ''}</td></tr>`

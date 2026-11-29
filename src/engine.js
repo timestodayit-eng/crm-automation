@@ -292,14 +292,14 @@ async function syncVoiceStatuses(siteId, { force = false } = {}) {
     .all(site.id, time.minutesAgo(24 * 60));
   if (!open.length) return { updated: 0 };
   lastStatusSync.set(siteId, Date.now());
-  const r = await voice.recentStatuses(site);
+  const r = await voice.statuses(site, open.map((o) => o.provider_call_id));
   if (!r.ok) return { updated: 0, error: r.error };
-  const upd = d.prepare('UPDATE voice_log SET call_status = ?, duration = ? WHERE id = ?');
+  const upd = d.prepare('UPDATE voice_log SET call_status = ?, duration = ?, bill_duration = ?, cost = COALESCE(?, cost) WHERE id = ?');
   let updated = 0;
   for (const row of open) {
     const s = r.map.get(String(row.provider_call_id));
     if (s && s.status) {
-      upd.run(s.status, s.duration, row.id);
+      upd.run(s.status, s.duration, s.billDuration, s.cost, row.id);
       updated++;
     }
   }
