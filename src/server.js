@@ -747,7 +747,15 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
     ];
     const byKey = Object.fromEntries(dbm.SITE_SETTINGS.map((x) => [x.key, x]));
     const body = `${siteTabs(s, '/settings')}<form method="post" action="/sites/${s.id}/settings">
-${groups.map(([title, keys]) => `<div class="card"><h2>${title}</h2><div class="form-grid">${keys.map((k) => settingField(byKey[k], s[k])).join('')}</div></div>`).join('')}
+${groups
+  .map(
+    ([title, keys]) => `<div class="card"><h2>${title}</h2>${
+      title === 'Google Sheet ব্যাকআপ'
+        ? `<div class="warn" style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span>প্রথমবার? Google Sheet-এ স্ক্রিপ্ট বসানোর ধাপ আর কপি করার কোড সেটআপ গাইডে আছে।</span><a class="btn small" href="/sites/${s.id}/sheet-guide" target="_blank" rel="noopener">সেটআপ গাইড ও স্ক্রিপ্ট খুলুন →</a></div>`
+        : ''
+    }<div class="form-grid">${keys.map((k) => settingField(byKey[k], s[k])).join('')}</div></div>`
+  )
+  .join('')}
 <button class="btn">সেটিংস সেভ করুন</button></form>
 <div class="card" style="margin-top:30px;border-color:var(--red-bg)"><h2>সাইট মুছে ফেলা</h2><p class="help">এই সাইটের সব এজেন্ট, কলার আর SMS লগ মুছে যাবে, ফেরত আনা যাবে না।</p>
 <form method="post" action="/sites/${s.id}/delete" onsubmit="return confirm('সত্যিই ${esc(s.name)} মুছে ফেলবেন? সব ডেটা চলে যাবে।')"><button class="btn danger">সাইট মুছুন</button></form></div>`;

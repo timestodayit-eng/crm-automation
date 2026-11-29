@@ -39,7 +39,7 @@ const SITE_SETTINGS = [
   { key: 'voice_cooldown_days', label: 'একই নাম্বারে আবার ভয়েস কলের আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365 },
   { key: 'voice_max_per_run', label: 'প্রতিবারে সর্বোচ্চ কতটা ভয়েস কল', type: 'int', def: 20, min: 1, max: 200 },
   { key: 'sheet_enabled', label: 'Google Sheet-এ ব্যাকআপ চালু', type: 'bool', def: 0, help: 'চালু থাকলে সব কল, SMS আর ভয়েস কলের তথ্য প্রায় ৫ মিনিট পর পর Google Sheet-এ কপি হবে' },
-  { key: 'sheet_webhook_url', label: 'Google Sheet স্ক্রিপ্টের Web App URL', type: 'url', def: '', help: 'Sheet-এ স্ক্রিপ্ট বসিয়ে Deploy করলে যে https://script.google.com/macros/s/.../exec লিংক পাবেন — সেটআপ গাইড দেখুন' },
+  { key: 'sheet_webhook_url', label: 'Google Sheet স্ক্রিপ্টের Web App URL', type: 'url', def: '', help: 'Sheet-এ স্ক্রিপ্ট বসিয়ে Deploy করলে যে https://script.google.com/macros/s/.../exec লিংক পাবেন — উপরের "সেটআপ গাইড ও স্ক্রিপ্ট খুলুন" বোতামে ধাপগুলো আছে' },
   { key: 'sheet_secret', label: 'Google Sheet গোপন কোড', type: 'secret', def: '', help: 'স্ক্রিপ্টের SECRET-এ যা লিখেছেন, হুবহু সেটাই' },
   { key: 'sms_template', label: 'SMS-এর লেখা', type: 'textarea', def: DEFAULT_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {site_name} {hotline} {caller}' },
   {

@@ -667,6 +667,7 @@ async function main() {
   const sheetTestRes = await req(`/sites/${siteId}/sheet-test`, { x: '1' });
   ok((await (await req(sheetTestRes.headers.get('location'))).text()).includes('সংযোগ ঠিক আছে'), 'প্যানেলের "সংযোগ টেস্ট" কাজ করছে');
   ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes('GSECRET'), 'সেটিংস পেজে Google Sheet-এর গোপন কোড দেখা যায় না');
+  ok((await (await req(`/sites/${siteId}/settings`)).text()).includes(`/sites/${siteId}/sheet-guide`), 'সেটিংসের Google Sheet অংশে সেটআপ গাইডের লিংক আছে');
   const callsHtml = await (await req(`/sites/${siteId}/calls`)).text();
   ok(callsHtml.includes('01810000001') && callsHtml.includes('মিসড কল'), 'মিসড কল ট্যাবে আজকের মিসড কলের নাম্বার দেখা যাচ্ছে');
   for (const p of ['', '/calls?view=all', '/calls?view=answered&q=0181', '/agents', '/callers', '/sms', '/sms?status=sent', '/events', '/settings']) {
