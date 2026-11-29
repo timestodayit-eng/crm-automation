@@ -769,6 +769,9 @@ async function main() {
   ok(voiceHtml.includes('01780000001') && voiceHtml.includes('ধরেছে, শুনেছে'), 'ভয়েস কল ট্যাবে কল আর ফলাফল দেখা যাচ্ছে');
   const tv = await req(`/sites/${siteId}/test-voice`, { number: '01780000099' });
   ok((await (await req(tv.headers.get('location'))).text()).includes('টেস্ট ভয়েস কল পাঠানো হয়েছে'), 'প্যানেলের "টেস্ট কল করুন" কাজ করছে');
+  ok((await (await req(`/sites/${siteId}/voice`)).text()).includes('টেস্ট ভয়েস কল'), 'ভয়েস কল ট্যাবেও টেস্ট কলের ঘর আছে');
+  const tv2 = await req(`/sites/${siteId}/test-voice`, { number: '01780000098', from: 'voice' });
+  ok(tv2.headers.get('location').endsWith('/voice') && (await (await req(tv2.headers.get('location'))).text()).includes('টেস্ট ভয়েস কল পাঠানো হয়েছে'), 'ভয়েস ট্যাব থেকে টেস্ট কল দিলে ফলাফল সেখানেই দেখায়');
   // অডিও আপলোড ও বাছাই
   const audioPage = await (await req(`/sites/${siteId}/voice-audio`)).text();
   ok(audioPage.includes('Missed call sorry') && audioPage.includes('09617510210') && audioPage.includes('ব্যবহার হচ্ছে'), 'অডিও পেজে অডিও আর Caller ID-র তালিকা, বর্তমানটা চিহ্নিত');

@@ -246,7 +246,7 @@ ${actions ? `<td>${r.status === 'failed' ? `<form method="post" action="/sites/$
   app.post('/sites/:id/voice-balance', loadSite, async (req, res) => {
     const r = await voice.balance(req.site);
     flash(req, r.ok ? 'ok' : 'err', r.ok ? `ভয়েস ব্যালেন্স: ${r.text}` : `ভয়েস ব্যালেন্স দেখা যায়নি: ${r.error}`);
-    back(req, res);
+    back(req, res, req.body.from === 'voice' ? '/voice' : '');
   });
 
   app.post('/sites/:id/voice-lists', loadSite, async (req, res) => {
@@ -340,7 +340,7 @@ ${callers ? `<div class="card"><h2>Caller ID (কোন নাম্বার �
     }
     const r = await voice.call(req.site, number);
     flash(req, r.ok ? 'ok' : 'err', r.ok ? `টেস্ট ভয়েস কল পাঠানো হয়েছে ${number}-এ${r.callId != null ? ` (কল ID ${r.callId})` : ''}` : `টেস্ট ভয়েস কল ব্যর্থ: ${r.error}`);
-    back(req, res);
+    back(req, res, req.body.from === 'voice' ? '/voice' : '');
   });
 
   // ---------- Google Sheet ব্যাকআপ ----------
@@ -796,6 +796,9 @@ ${c.agent_id && !c.agent_active ? '<div class="help" style="color:var(--amber)">
       `${siteTabs(s, '/voice')}
 ${s.voice_enabled ? '' : '<div class="warn">অটোমেটিক ভয়েস কল এখন বন্ধ — চালু করতে সেটিংস → ভয়েস কল।</div>'}
 <div class="card row" style="justify-content:space-between"><span>কলে যে অডিও বাজবে সেটা আপলোড করা, অনুমোদন দেখা আর বেছে নেওয়া:</span><a class="btn" href="/sites/${s.id}/voice-audio">অডিও আপলোড ও বাছাই →</a></div>
+<div class="card"><h2>টেস্ট ভয়েস কল</h2><p class="help">Caller ID: <b>${esc(s.voice_caller_id || '—')}</b> · অডিও ID: <b>${esc(s.voice_audio_id || '—')}</b>। নিজের নাম্বার দিন — টেস্ট মোড চালু থাকলেও এটা আসল কল করে, আর অটোমেটিক ভয়েস কল বন্ধ থাকলেও কাজ করে।</p>
+<div class="row"><form method="post" action="/sites/${s.id}/test-voice" class="row"><input type="hidden" name="from" value="voice"><input type="text" name="number" placeholder="01XXXXXXXXX" style="max-width:220px" required><button class="btn">টেস্ট কল করুন</button></form>
+<form method="post" action="/sites/${s.id}/voice-balance"><input type="hidden" name="from" value="voice"><button class="btn ghost">ভয়েস ব্যালেন্স</button></form></div></div>
 <div class="card"><div class="row" style="justify-content:space-between"><div class="row">${f
         .map(([k, l]) => `<a class="btn small ${status === k ? '' : 'ghost'}" href="/sites/${s.id}/voice${k ? `?status=${k}` : ''}">${l}</a>`)
         .join('')}</div>
