@@ -20,7 +20,10 @@ function doPost(e) {
   } catch (err) {
     return out({ ok: false, error: 'bad request' });
   }
-  if (!req || req.secret !== SECRET) return out({ ok: false, error: 'wrong secret' });
+  // আগে-পরের ফাঁকা জায়গা ধরা হয় না। না মিললে শুধু দৈর্ঘ্য জানানো হয় (কোড নয়), যাতে ভুলটা ধরা যায়।
+  const mine = String(SECRET).trim();
+  const theirs = String((req && req.secret) || '').trim();
+  if (theirs !== mine) return out({ ok: false, error: 'wrong secret', expectedLength: mine.length, gotLength: theirs.length, placeholder: mine === 'এখানে-নিজের-গোপন-কোড-লিখুন' });
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (req.ping) return out({ ok: true, spreadsheet: ss.getName() });
 

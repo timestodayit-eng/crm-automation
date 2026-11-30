@@ -22,7 +22,7 @@ async function post(site, payload) {
     res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...payload, secret: site.sheet_secret }),
+      body: JSON.stringify({ ...payload, secret: String(site.sheet_secret).trim() }),
       redirect: 'follow',
       signal: AbortSignal.timeout(120000),
     });
@@ -41,7 +41,13 @@ async function post(site, payload) {
     throw new Error(`Google Sheet থেকে অপ্রত্যাশিত উত্তর (HTTP ${res.status})`);
   }
   if (!body.ok) {
-    if (body.error === 'wrong secret') throw new Error('গোপন কোড মেলেনি — স্ক্রিপ্টের SECRET আর প্যানেলের কোড হুবহু এক হতে হবে');
+    if (body.error === 'wrong secret') {
+      const mine = String(site.sheet_secret).trim().length;
+      let why = 'স্ক্রিপ্টের SECRET আর প্যানেলের কোড হুবহু এক হতে হবে। স্ক্রিপ্টে কোড বদলানোর পরে Deploy → Manage deployments → পেন্সিল → Version: New version → Deploy না করলে পুরনো কোডই চালু থাকে';
+      if (body.placeholder) why = 'স্ক্রিপ্টে এখনো নমুনা লেখাটাই ("এখানে-নিজের-গোপন-কোড-লিখুন") চালু আছে — নিজের কোড লিখে Save করুন, তারপর Deploy → Manage deployments → পেন্সিল → Version: New version → Deploy';
+      else if (body.expectedLength !== undefined) why = `চালু থাকা স্ক্রিপ্টের কোড ${body.expectedLength} অক্ষরের, প্যানেলের কোড ${mine} অক্ষরের${body.expectedLength === mine ? ' — দৈর্ঘ্য এক, কিন্তু কোনো অক্ষর আলাদা (বড়-ছোট হাতের অক্ষর, 0/O, 1/l দেখুন)' : ''}। স্ক্রিপ্টে কোড বদলে থাকলে নতুন করে Deploy (New version) করতে হবে`;
+      throw new Error(`গোপন কোড মেলেনি — ${why}`);
+    }
     throw new Error(`Google Sheet স্ক্রিপ্টের ত্রুটি: ${body.error || 'অজানা'}`);
   }
   return body;
