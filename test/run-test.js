@@ -759,6 +759,26 @@ async function main() {
     db.prepare('UPDATE sites SET cooldown_days = ?, agent_sticky_days = ?, voice_enabled = ? WHERE id = ?').run(keepSet.c, keepSet.a, keepSet.v, siteId);
   }
 
+  console.log('\n৯ক-৪. mConnex-এ মিসড কল পরে রিসিভ হয়ে গেলে');
+  {
+    const keepSet = db.prepare('SELECT sms_delay_minutes d, cooldown_days c FROM sites WHERE id = ?').get(siteId);
+    db.prepare('UPDATE sites SET sms_delay_minutes = 30, cooldown_days = 0 WHERE id = ?').run(siteId);
+    const num = '01780000401';
+    const rec = call(num, 'MISSED CALL', 4);
+    mock.rows.push(rec);
+    await engine.runSite(siteId, { force: true });
+    ok(db.prepare("SELECT status FROM sms_log WHERE caller = ? AND kind = 'missed' ORDER BY id DESC").get(num).status === 'queued', 'কল চলার সময় mConnex মিসড দেখিয়েছে — মিসড কলের SMS লাইনে');
+    // একই কল (একই ID) এখন রিসিভ, সময় আর নাম্বার বদলে গেছে
+    const line = db.prepare("SELECT mconnex_number FROM agents WHERE site_id = ? AND mconnex_number IS NOT NULL AND mconnex_number != '' LIMIT 1").get(siteId);
+    Object.assign(rec, { status: 'ANSWERED', date: time.minutesAgo(2), called: line ? line.mconnex_number : '01958338399', answeredDuration: 90, totalDuration: '120' });
+    await engine.runSite(siteId, { force: true });
+    const row = db.prepare('SELECT * FROM calls WHERE linked_id = ?').get(rec.linkedId);
+    ok(db.prepare('SELECT COUNT(*) c FROM calls WHERE caller = ?').get(num).c === 1 && row.status === 'ANSWERED' && row.answered_duration === 90, 'ডেটাবেসে একই কল একবারই আছে, এখন রিসিভ হিসেবে হালনাগাদ');
+    const s1 = db.prepare("SELECT status, reason FROM sms_log WHERE caller = ? AND kind = 'missed' ORDER BY id DESC").get(num);
+    ok(s1.status === 'skipped' && /পরে রিসিভ হয়েছে/.test(s1.reason) && !lastSms(num), 'লাইনে থাকা "মিসড কল" SMS বাতিল হয়েছে — রিসিভ হওয়া কলারকে ভুল SMS যায়নি');
+    db.prepare('UPDATE sites SET sms_delay_minutes = ?, cooldown_days = ? WHERE id = ?').run(keepSet.d, keepSet.c, siteId);
+  }
+
   console.log('\n৯খ. পুরনো কল ডেটাবেসে আনা');
   const backfillMod = require('../src/backfill');
   const dayAgo = (n) => time.daysAgo(n).slice(0, 10);

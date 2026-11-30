@@ -369,22 +369,33 @@ function ingest(site, rows, { recordOnly = false, endDate = time.now() } = {}) {
 
   d.transaction(() => {
     const fresh = [];
+    const find = d.prepare('SELECT * FROM calls WHERE site_id = ? AND linked_id = ?');
+    const drop = d.prepare('DELETE FROM calls WHERE site_id = ? AND linked_id = ?');
     for (const r of rows) {
       if (!r || !r.linkedId || !r.caller) continue;
-      const info = insert.run(
-        site.id,
-        String(r.linkedId),
-        String(r.date),
-        sms.localNumber(r.caller),
-        String(r.called || ''),
-        String(r.status || ''),
-        Number(r.answeredDuration) || 0,
-        Number(r.totalDuration) || 0,
-        time.now()
-      );
-      if (info.changes) fresh.push(r);
+      const vals = [String(r.date), sms.localNumber(r.caller), String(r.called || ''), String(r.status || ''), Number(r.answeredDuration) || 0, Number(r.totalDuration) || 0];
+      const info = insert.run(site.id, String(r.linkedId), ...vals, time.now());
+      if (info.changes) {
+        fresh.push(r);
+        continue;
+      }
+      // mConnex একই কলের রেকর্ড পরে বদলায়: কল চলার সময় "MISSED CALL" দেখায়, অফিসার ধরার পরে
+      // সেই একই কল "ANSWERED" হয়ে যায় (সময় আর নাম্বারও বদলে)। তখন আমাদের রেকর্ডও হালনাগাদ হয়।
+      const old = find.get(site.id, String(r.linkedId));
+      if (!old || (String(old.status).toUpperCase() === String(r.status).toUpperCase() && old.called === vals[2] && old.call_date === vals[0])) continue;
+      drop.run(site.id, String(r.linkedId)); // নতুন করে তোলা হয়, যাতে Google Sheet-এও সারিটা হালনাগাদ হয়
+      insert.run(site.id, String(r.linkedId), ...vals, old.created_at);
+      counts.changed = (counts.changed || 0) + 1;
+      if (/missed/i.test(old.status) && /answer/i.test(r.status)) {
+        counts.becameAnswered = (counts.becameAnswered || 0) + 1;
+        // মিসড কলের SMS/ভয়েস কল এখনো লাইনে থাকলে বাতিল — কলটা আসলে রিসিভ হয়েছে
+        for (const table of ['sms_log', 'voice_log']) {
+          d.prepare(`UPDATE ${table} SET status = 'skipped', reason = 'কলটা পরে রিসিভ হয়েছে (mConnex-এ মিসড থেকে রিসিভ হয়েছে)', sent_at = ? WHERE site_id = ? AND caller = ? AND kind = 'missed' AND status = 'queued' AND missed_at = ?`).run(time.now(), site.id, old.caller, old.call_date);
+        }
+        if (!recordOnly) fresh.push(r); // রিসিভড কল হিসেবে নতুন করে দেখা হবে
+      }
     }
-    counts.new_calls = fresh.length;
+    counts.new_calls = fresh.length - (counts.becameAnswered && !recordOnly ? counts.becameAnswered : 0);
     if (recordOnly) return;
     fresh.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
@@ -426,6 +437,9 @@ function ingest(site, rows, { recordOnly = false, endDate = time.now() } = {}) {
         'error',
         `রিসিভড কলের অফিসার চেনা যায়নি — এই লাইনগুলো কোনো এজেন্টের "mConnex লাইন"-এ দেওয়া নেই: ${[...unmatched].map(([l, n]) => `${l} (${n}টি)`).join(', ')}`
       );
+    }
+    if (counts.becameAnswered) {
+      dbm.logEvent(site.id, 'info', `${counts.becameAnswered}টি কল mConnex-এ আগে মিসড দেখাচ্ছিল, এখন রিসিভ হয়েছে — রেকর্ড হালনাগাদ হলো`);
     }
     if (counts.old) {
       dbm.logEvent(site.id, 'info', `${counts.old}টি দেরিতে পাওয়া মিসড কল (${cutoff}-এর আগের) শুধু রেকর্ড হলো, এগুলোতে SMS যাবে না`);
