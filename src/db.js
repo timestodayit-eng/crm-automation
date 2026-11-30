@@ -41,6 +41,7 @@ const SITE_SETTINGS = [
   { key: 'voice_caller_id', label: 'Caller ID (সংখ্যা)', type: 'text', def: '', help: 'কোন নাম্বার থেকে কল যাবে — ভয়েস কল ট্যাবের "অডিও আপলোড ও বাছাই" পেজ থেকে এক চাপে বেছে নেওয়া যায়' },
   { key: 'voice_audio_id', label: 'অডিও ID (সংখ্যা)', type: 'text', def: '', help: 'কোন রেকর্ড করা অডিও বাজবে — ভয়েস কল ট্যাবের "অডিও আপলোড ও বাছাই" পেজে আপলোড করুন, অনুমোদিত হলে সেখান থেকেই বেছে নিন' },
   { key: 'voice_delay_minutes', label: 'মিসড কলের কত মিনিট পরে ভয়েস কল যাবে', type: 'int', def: 10, min: 0, max: 240, help: 'এর মধ্যে কলারের সাথে কথা হয়ে গেলে কল যাবে না' },
+  { key: 'voice_after_sms_minutes', label: 'SMS যাওয়ার কত মিনিট পরে ভয়েস কল যাবে', type: 'int', def: 2, min: 0, max: 120, help: 'মিসড আর রিসিভড — দুই ধরনের কলেই। একই কলের SMS লাইনে থাকলে ভয়েস কল অপেক্ষা করে, SMS যাওয়ার এত মিনিট পরে যায়। SMS ব্যর্থ হলে ভয়েস কলও যায় না (অডিওতে "SMS পাঠানো হয়েছে" বলা থাকে বলে)' },
   { key: 'voice_cooldown_days', label: 'একই নাম্বারে আবার ভয়েস কলের আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365 },
   { key: 'voice_max_per_run', label: 'প্রতিবারে সর্বোচ্চ কতটা ভয়েস কল', type: 'int', def: 20, min: 1, max: 200 },
   { key: 'sheet_enabled', label: 'Google Sheet-এ ব্যাকআপ চালু', type: 'bool', def: 0, help: 'চালু থাকলে সব কল, SMS আর ভয়েস কলের তথ্য প্রায় ৫ মিনিট পর পর Google Sheet-এ কপি হবে' },

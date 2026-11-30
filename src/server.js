@@ -906,7 +906,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['SMS-এর লেখা', ['sms_template']],
       ['রিসিভড কল', ['received_sms_enabled', 'received_sms_template', 'received_sms_delay_minutes', 'received_cooldown_days', 'received_voice_enabled', 'received_voice_audio_id', 'received_voice_delay_minutes']],
       ['Google Sheet ব্যাকআপ', ['sheet_enabled', 'sheet_webhook_url', 'sheet_secret']],
-      ['ভয়েস কল', ['voice_enabled', 'voice_api_url', 'voice_api_token', 'voice_caller_id', 'voice_audio_id', 'voice_delay_minutes', 'voice_cooldown_days', 'voice_max_per_run']],
+      ['ভয়েস কল', ['voice_enabled', 'voice_api_url', 'voice_api_token', 'voice_caller_id', 'voice_audio_id', 'voice_delay_minutes', 'voice_after_sms_minutes', 'voice_cooldown_days', 'voice_max_per_run']],
     ];
     const byKey = Object.fromEntries(dbm.SITE_SETTINGS.map((x) => [x.key, x]));
     const body = `${siteTabs(s, '/settings')}<form method="post" action="/sites/${s.id}/settings">

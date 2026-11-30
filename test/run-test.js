@@ -254,7 +254,7 @@ async function main() {
     )
     .run(time.now()).lastInsertRowid;
   // টেস্টে ওভারল্যাপ নির্দিষ্ট ৫ মিনিট (নকল কলগুলো ১–৩ মিনিট আগের তারিখে তৈরি হয়)
-  db.prepare('UPDATE sites SET overlap_min_minutes = 5, overlap_max_minutes = 5 WHERE id = ?').run(siteId);
+  db.prepare('UPDATE sites SET overlap_min_minutes = 5, overlap_max_minutes = 5, voice_after_sms_minutes = 0 WHERE id = ?').run(siteId);
   const addAgent = (name, number, order) =>
     db.prepare('INSERT INTO agents (site_id, name, number, sort_order, created_at) VALUES (?, ?, ?, ?, ?)').run(siteId, name, number, order, time.now()).lastInsertRowid;
   const A = addAgent('Agent A', '01711000001', 1);
@@ -692,6 +692,36 @@ async function main() {
   ok(!db.prepare("SELECT 1 FROM voice_log WHERE caller = '01780000006'").get(), 'ভয়েস কল বন্ধ থাকলে লাইনে ওঠে না');
   db.prepare('UPDATE sites SET voice_enabled = 1 WHERE id = ?').run(siteId);
 
+  console.log('\n৯ক-২. ভয়েস কল সবসময় SMS-এর পরে');
+  {
+    const vdBefore = db.prepare('SELECT voice_delay_minutes v FROM sites WHERE id = ?').get(siteId).v;
+    db.prepare('UPDATE sites SET voice_after_sms_minutes = 2, voice_delay_minutes = 0, voice_cooldown_days = 0, cooldown_days = 0 WHERE id = ?').run(siteId);
+    const vCount = () => voiceSent.length;
+    const v0 = vCount();
+    mock.rows.push(call('01780000201', 'MISSED CALL', 3)); // ভয়েসের সময় (০ মিনিট) আগেই পার
+    await engine.runSite(siteId, { force: true });
+    const vr = () => db.prepare("SELECT * FROM voice_log WHERE caller = '01780000201' ORDER BY id DESC").get();
+    const sr = db.prepare("SELECT * FROM sms_log WHERE caller = '01780000201' ORDER BY id DESC").get();
+    const wait = (time.parse(vr().due_at) - time.parse(sr.sent_at)) / 60000;
+    ok(sr.status === 'sent' && vr().status === 'queued' && vCount() === v0 && Math.abs(wait - 2) < 0.1, `SMS যাওয়ার সাথে সাথে ভয়েস কল যায়নি — SMS-এর ঠিক ২ মিনিট পরে যাওয়ার জন্য অপেক্ষায় (${wait.toFixed(1)} মিনিট)`);
+    db.prepare('UPDATE sms_log SET sent_at = ? WHERE id = ?').run(time.minutesAgo(3), sr.id); // ৩ মিনিট পার
+    db.prepare('UPDATE voice_log SET due_at = ? WHERE id = ?').run(time.minutesAgo(0.1), vr().id);
+    await engine.sendQueue(siteId);
+    ok(vr().status === 'called' && vCount() === v0 + 1, 'SMS-এর ২ মিনিট পার হলে ভয়েস কল গেছে');
+    // SMS এখনো লাইনে থাকলে ভয়েস কল অপেক্ষা করে
+    db.prepare("INSERT INTO sms_log (site_id, caller, status, kind, missed_at, due_at, created_at) VALUES (?, '01780000202', 'queued', 'missed', ?, ?, ?)").run(siteId, time.minutesAgo(20), time.addMinutes(time.now(), 30), time.now());
+    db.prepare("INSERT INTO voice_log (site_id, caller, status, kind, missed_at, due_at, created_at) VALUES (?, '01780000202', 'queued', 'missed', ?, ?, ?)").run(siteId, time.minutesAgo(20), time.minutesAgo(5), time.now());
+    await engine.sendQueue(siteId);
+    ok(db.prepare("SELECT status FROM voice_log WHERE caller = '01780000202'").get().status === 'queued' && vCount() === v0 + 1, 'SMS লাইনে থাকা অবস্থায় ভয়েস কল যায় না');
+    // SMS ব্যর্থ হলে ভয়েস কলও বাদ
+    db.prepare("UPDATE sms_log SET status = 'failed' WHERE caller = '01780000202'").run();
+    db.prepare("UPDATE voice_log SET due_at = ? WHERE caller = '01780000202'").run(time.minutesAgo(0.1));
+    await engine.sendQueue(siteId);
+    const v202 = db.prepare("SELECT status, reason FROM voice_log WHERE caller = '01780000202'").get();
+    ok(v202.status === 'skipped' && /SMS যায়নি/.test(v202.reason) && vCount() === v0 + 1, 'SMS ব্যর্থ হলে ভয়েস কলও যায় না');
+    db.prepare('UPDATE sites SET voice_after_sms_minutes = 0, voice_delay_minutes = ?, voice_cooldown_days = 7, cooldown_days = 7 WHERE id = ?').run(vdBefore, siteId);
+  }
+
   console.log('\n৯খ. পুরনো কল ডেটাবেসে আনা');
   const backfillMod = require('../src/backfill');
   const dayAgo = (n) => time.daysAgo(n).slice(0, 10);
@@ -743,6 +773,16 @@ async function main() {
   const sync1 = await sheetMod.syncSite(siteId);
   ok(!sync1.error && gsheet.tabs['কল'].rows.size === totalCalls && gsheet.tabs['SMS'].rows.size === totalSms && gsheet.tabs['ভয়েস কল'].rows.size === totalVoice,
     `সব কল (${totalCalls}), SMS (${totalSms}) আর ভয়েস কল (${totalVoice}) Sheet-এ গেছে`);
+  {
+    const callTab = gsheet.tabs['কল'];
+    const cols = callTab.headers || [];
+    const rowsArr = [...callTab.rows.values()];
+    const sentSms = db.prepare("SELECT s.caller, s.missed_at, s.agent_name, s.agent_number FROM sms_log s WHERE s.site_id = ? AND s.kind = 'missed' AND s.status = 'sent' AND s.agent_name IS NOT NULL ORDER BY s.id DESC LIMIT 1").get(siteId);
+    const hit = rowsArr.find((r) => r[3] === sentSms.caller && r[2] === sentSms.missed_at);
+    ok(cols.includes('অফিসার') && hit && hit[8] && hit[9], `"কল" শিটে মিসড কলের সারিতে যে অফিসার দেওয়া হয়েছে তাঁর নাম-নাম্বার আছে (${hit && hit[8]})`);
+    const ans = db.prepare("SELECT c.linked_id, a.name FROM calls c JOIN agents a ON a.site_id = c.site_id AND a.mconnex_number = c.called WHERE c.site_id = ? AND UPPER(c.status) = 'ANSWERED' LIMIT 1").get(siteId);
+    ok(!ans || callTab.rows.get(String(ans.linked_id))[8] === ans.name, '"কল" শিটে রিসিভড কলের সারিতে যে অফিসার ধরেছেন তাঁর নাম আছে');
+  }
   ok(sheetMod.pending(siteId) === 0, 'সিঙ্কের পরে কিছু বাকি নেই');
   ok(gsheet.tabs['কল'].headers.includes('কলার') && gsheet.tabs['SMS'].headers.includes('এজেন্ট') && gsheet.tabs['ভয়েস কল'].headers.includes('ফলাফল'), 'প্রতিটা ট্যাবে বাংলা শিরোনাম');
   const aCall = [...gsheet.tabs['কল'].rows.values()].find((r) => r[3] === '01810000001');

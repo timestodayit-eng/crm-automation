@@ -239,6 +239,27 @@ async function processVoiceQueue(siteId) {
         continue;
       }
     }
+    // ভয়েস কল সবসময় একই কলের SMS-এর পরে: SMS লাইনে থাকলে অপেক্ষা, SMS যাওয়ার N মিনিট পরে কল
+    const smsRow = d
+      .prepare('SELECT status, sent_at FROM sms_log WHERE site_id = ? AND caller = ? AND kind = ? AND missed_at = ? ORDER BY id DESC LIMIT 1')
+      .get(site.id, item.caller, kind, item.missed_at || '');
+    if (smsRow) {
+      if (smsRow.status === 'queued') {
+        d.prepare('UPDATE voice_log SET due_at = ? WHERE id = ?').run(time.addMinutes(time.now(), 1), item.id);
+        continue;
+      }
+      if (smsRow.status === 'failed') {
+        finish.run({ ...base, id: item.id, status: 'skipped', reason: 'SMS যায়নি, তাই ভয়েস কলও বাদ', sent_at: time.now() });
+        continue;
+      }
+      if ((smsRow.status === 'sent' || smsRow.status === 'dry_run') && smsRow.sent_at) {
+        const after = time.addMinutes(smsRow.sent_at, Math.max(0, Number(site.voice_after_sms_minutes) || 0));
+        if (after > time.now()) {
+          d.prepare('UPDATE voice_log SET due_at = ? WHERE id = ?').run(after, item.id);
+          continue;
+        }
+      }
+    }
     if (voiceInCooldown(site, item.caller, kind)) {
       finish.run({ ...base, id: item.id, status: 'skipped', reason: `${voiceCooldownDays(site, kind)} দিনের মধ্যে আগেই ভয়েস কল গেছে`, sent_at: time.now() });
       continue;

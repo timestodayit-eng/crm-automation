@@ -57,24 +57,32 @@ function revOf(c) {
   return Number(String(c || '').split('|')[0]) || 0;
 }
 
+const CALL_HEADERS = ['mConnex ID', 'সাইট', 'তারিখ ও সময়', 'কলার', 'কোন নাম্বারে', 'অবস্থা', 'মোট সময় (সেকেন্ড)', 'কথা (সেকেন্ড)', 'অফিসার', 'অফিসারের নাম্বার', 'অফিসারের WhatsApp'];
+
+// কলের সারি: রিসিভড কলে যে অফিসার ধরেছেন (লাইন মিলিয়ে), মিসড কলে কলারকে যে অফিসার দেওয়া হয়েছে
+function callRows(site, rows) {
+  const d = dbm.get();
+  const byLine = d.prepare('SELECT name, number, whatsapp FROM agents WHERE site_id = ? AND mconnex_number = ? ORDER BY active DESC, id LIMIT 1');
+  const byCaller = d.prepare('SELECT a.name, a.number, a.whatsapp FROM callers c JOIN agents a ON a.id = c.agent_id WHERE c.site_id = ? AND c.number = ?');
+  return rows.map((r) => {
+    const missed = /missed/i.test(r.status);
+    const answered = /answer/i.test(r.status);
+    const line = String(r.called || '').replace(/^\+?88/, '');
+    const ag = (answered && byLine.get(site.id, line)) || (missed && byCaller.get(site.id, r.caller)) || null;
+    return [r.linked_id, site.name, r.call_date, r.caller, r.called, missed ? 'মিসড কল' : answered ? 'রিসিভ' : r.status, r.total_duration ?? '', r.answered_duration ?? '', ag ? ag.name : '', ag ? ag.number : '', ag ? ag.whatsapp || ag.number : ''];
+  });
+}
+
+const CALL_COLS = 'rowid, call_date, caller, called, status, total_duration, answered_duration, linked_id';
+
 async function syncCalls(site) {
   const d = dbm.get();
   let sent = 0;
   for (let b = 0; b < MAX_BATCHES_PER_RUN; b++) {
     const cur = d.prepare('SELECT sheet_calls_rowid FROM sites WHERE id = ?').get(site.id).sheet_calls_rowid || 0;
-    const rows = d
-      .prepare(
-        `SELECT rowid, call_date, caller, called, status, total_duration, answered_duration, linked_id
-         FROM calls WHERE site_id = ? AND rowid > ? ORDER BY rowid LIMIT ?`
-      )
-      .all(site.id, cur, BATCH);
+    const rows = d.prepare(`SELECT ${CALL_COLS} FROM calls WHERE site_id = ? AND rowid > ? ORDER BY rowid LIMIT ?`).all(site.id, cur, BATCH);
     if (!rows.length) break;
-    await post(site, {
-      sheet: 'কল',
-      key: 0,
-      headers: ['mConnex ID', 'সাইট', 'তারিখ ও সময়', 'কলার', 'কোন নাম্বারে', 'অবস্থা', 'মোট সময় (সেকেন্ড)', 'কথা (সেকেন্ড)'],
-      rows: rows.map((r) => [r.linked_id, site.name, r.call_date, r.caller, r.called, /missed/i.test(r.status) ? 'মিসড কল' : /answer/i.test(r.status) ? 'রিসিভ' : r.status, r.total_duration ?? '', r.answered_duration ?? '']),
-    });
+    await post(site, { sheet: 'কল', key: 0, headers: CALL_HEADERS, rows: callRows(site, rows) });
     d.prepare('UPDATE sites SET sheet_calls_rowid = ? WHERE id = ?').run(rows[rows.length - 1].rowid, site.id);
     sent += rows.length;
     if (rows.length < BATCH) break;
@@ -82,7 +90,25 @@ async function syncCalls(site) {
   return sent;
 }
 
-async function syncLog(site, { table, cursorCol, sheet, headers, toRow }) {
+// SMS-এ অফিসার ঠিক হওয়ার পরে সেই কলের সারিটা "কল" শিটে আবার পাঠানো, যাতে অফিসারের ঘর ভরে যায়
+async function refreshCalls(site, smsRows) {
+  const d = dbm.get();
+  const find = d.prepare(`SELECT ${CALL_COLS} FROM calls WHERE site_id = ? AND caller = ? AND call_date = ?`);
+  const seen = new Set();
+  const rows = [];
+  for (const s of smsRows) {
+    if (!s.missed_at || !s.agent_id) continue;
+    for (const c of find.all(site.id, s.caller, s.missed_at)) {
+      if (seen.has(c.linked_id)) continue;
+      seen.add(c.linked_id);
+      rows.push(c);
+    }
+  }
+  if (rows.length) await post(site, { sheet: 'কল', key: 0, headers: CALL_HEADERS, rows: callRows(site, rows) });
+  return rows.length;
+}
+
+async function syncLog(site, { table, cursorCol, sheet, headers, toRow, after }) {
   const d = dbm.get();
   let sent = 0;
   for (let b = 0; b < MAX_BATCHES_PER_RUN; b++) {
@@ -92,6 +118,7 @@ async function syncLog(site, { table, cursorCol, sheet, headers, toRow }) {
       .all(site.id, cur, BATCH);
     if (!rows.length) break;
     await post(site, { sheet, key: 0, headers, rows: rows.map(toRow) });
+    if (after) await after(rows);
     const last = rows[rows.length - 1];
     d.prepare(`UPDATE sites SET ${cursorCol} = ? WHERE id = ?`).run(String(last.sheet_rev), site.id);
     sent += rows.length;
@@ -114,6 +141,7 @@ async function syncSite(siteId, { force = false } = {}) {
       sheet: 'SMS',
       headers: ['ID', 'সাইট', 'কলার', 'অবস্থা', 'এজেন্ট', 'এজেন্টের নাম্বার', 'কলের সময়', 'পাঠানো/সিদ্ধান্ত', 'মেসেজ', 'কারণ', 'ধরন'],
       toRow: (r) => [r.id, site.name, r.caller, SMS_STATUS[r.status] || r.status, r.agent_name || '', r.agent_number || '', r.missed_at || '', r.sent_at || '', r.message || '', r.reason || '', r.kind === 'received' ? 'রিসিভড কল' : 'মিসড কল'],
+      after: (rows) => refreshCalls(site, rows),
     });
     const voiceRows = await syncLog(site, {
       table: 'voice_log',
@@ -155,12 +183,12 @@ function start() {
     const sites = dbm.get().prepare('SELECT id FROM sites WHERE sheet_enabled = 1').all();
     for (const s of sites) await syncSite(s.id).catch(() => {});
   };
-  // প্রায় ৫ মিনিট পর পর (এলোমেলো ৪–৬ মিনিট)
+  // প্রায় প্রতি মিনিটে (এলোমেলো ৪৫–৯০ সেকেন্ড) — নতুন কিছু না থাকলে Google-এ কিছু পাঠায় না
   const loop = () => {
     timer = setTimeout(async () => {
       await tick();
       loop();
-    }, (4 + Math.random() * 2) * 60 * 1000);
+    }, (45 + Math.random() * 45) * 1000);
   };
   setTimeout(tick, 90 * 1000);
   loop();
