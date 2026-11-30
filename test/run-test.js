@@ -722,6 +722,43 @@ async function main() {
     db.prepare('UPDATE sites SET voice_after_sms_minutes = 0, voice_delay_minutes = ?, voice_cooldown_days = 7, cooldown_days = 7 WHERE id = ?').run(vdBefore, siteId);
   }
 
+  console.log('\n৯ক-৩. যতবার কল ততবার SMS, নির্দিষ্ট দিন একই অফিসার, তারপর নতুন অফিসার');
+  {
+    const keepSet = db.prepare('SELECT cooldown_days c, agent_sticky_days a, voice_enabled v FROM sites WHERE id = ?').get(siteId);
+    db.prepare('UPDATE sites SET cooldown_days = 0, agent_sticky_days = 7, voice_enabled = 0 WHERE id = ?').run(siteId);
+    const num = '01780000301';
+    const sentTo = () => db.prepare("SELECT COUNT(*) c FROM sms_log WHERE caller = ? AND status = 'sent'").get(num).c;
+    const lastAgent = () => db.prepare("SELECT agent_id FROM sms_log WHERE caller = ? AND status = 'sent' ORDER BY id DESC").get(num).agent_id;
+    mock.rows.push(call(num, 'MISSED CALL', 3));
+    await engine.runSite(siteId, { force: true });
+    const first = lastAgent();
+    for (let i = 0; i < 2; i++) {
+      mock.rows.push(call(num, 'MISSED CALL', 1));
+      await engine.runSite(siteId, { force: true });
+    }
+    ok(sentTo() === 3 && lastAgent() === first, 'কুলডাউন ০ হলে ৩ বার কলে ৩টা SMS গেছে, প্রতিবার একই অফিসারের নাম্বার');
+    const same = db.prepare("SELECT COUNT(DISTINCT linked_id) c, COUNT(*) n FROM calls WHERE caller = ?").get(num);
+    await engine.runSite(siteId, { force: true }); // একই কল আবার এলো (ওভারল্যাপ) — নতুন কিছু না
+    ok(same.c === 3 && same.n === 3 && sentTo() === 3, 'একই কল mConnex থেকে বারবার এলেও ডেটাবেসে একবারই ওঠে, বাড়তি SMS যায় না');
+    // ৮ দিন পার
+    db.prepare('UPDATE callers SET agent_since = ? WHERE number = ?').run(time.daysAgo(8), num);
+    mock.rows.push(call(num, 'MISSED CALL', 1));
+    await engine.runSite(siteId, { force: true });
+    const second = lastAgent();
+    ok(sentTo() === 4 && second !== first, '৭ দিন পার হওয়ার পরে আবার কল দিলে অন্য অফিসার দেওয়া হয়েছে');
+    ok(db.prepare("SELECT agent_since FROM callers WHERE number = ?").get(num).agent_since > time.minutesAgo(2), 'নতুন অফিসারের দিন থেকে আবার ৭ দিন গোনা শুরু');
+    mock.rows.push(call(num, 'MISSED CALL', 1));
+    await engine.runSite(siteId, { force: true });
+    ok(lastAgent() === second, 'নতুন ৭ দিনের ভেতরে আবার কল দিলে সেই নতুন অফিসারই');
+    // ০ দিন = সবসময় একই অফিসার
+    db.prepare('UPDATE sites SET agent_sticky_days = 0 WHERE id = ?').run(siteId);
+    db.prepare('UPDATE callers SET agent_since = ? WHERE number = ?').run(time.daysAgo(90), num);
+    mock.rows.push(call(num, 'MISSED CALL', 1));
+    await engine.runSite(siteId, { force: true });
+    ok(lastAgent() === second, '"কত দিন একই অফিসার" ০ দিলে যত দিনই যাক, একই অফিসার');
+    db.prepare('UPDATE sites SET cooldown_days = ?, agent_sticky_days = ?, voice_enabled = ? WHERE id = ?').run(keepSet.c, keepSet.a, keepSet.v, siteId);
+  }
+
   console.log('\n৯খ. পুরনো কল ডেটাবেসে আনা');
   const backfillMod = require('../src/backfill');
   const dayAgo = (n) => time.daysAgo(n).slice(0, 10);

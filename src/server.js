@@ -901,7 +901,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['সাধারণ', ['name', 'enabled', 'dry_run']],
       ['mConnex', ['mconnex_login', 'mconnex_password', 'hotlines']],
       ['কল চেক', ['poll_min_minutes', 'poll_max_minutes', 'overlap_min_minutes', 'overlap_max_minutes', 'live_window_max_minutes', 'slice_minutes', 'recheck_minutes', 'recheck2_hours', 'backlog_max_hours', 'page_limit', 'request_timeout_minutes']],
-      ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
+      ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'agent_sticky_days', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
       ['SMS কোম্পানি', ['sms_provider', 'sms_api_url', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
       ['SMS-এর লেখা', ['sms_template']],
       ['রিসিভড কল', ['received_sms_enabled', 'received_sms_template', 'received_sms_delay_minutes', 'received_cooldown_days', 'received_voice_enabled', 'received_voice_audio_id', 'received_voice_delay_minutes']],

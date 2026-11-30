@@ -30,6 +30,7 @@ const SITE_SETTINGS = [
   { key: 'max_missed_age_minutes', label: 'কত মিনিটের পুরনো মিসড কল পর্যন্ত SMS যাবে', type: 'int', def: 120, min: 10, max: 1440, help: 'এর চেয়ে পুরনো মিসড কল শুধু রেকর্ড হবে, SMS যাবে না — mConnex-এ দেরিতে ওঠা বা বন্ধ থাকার সময়ের কল পরে পাওয়া গেলে এই সীমার ভেতরে হলে SMS যায়, বাইরে হলে শুধু রেকর্ড হয়' },
   { key: 'sms_delay_minutes', label: 'মিসড কলের কত মিনিট পরে SMS যাবে', type: 'int', def: 5, min: 0, max: 240, help: 'এর মধ্যে কলার আবার কল করে কথা বললে SMS যাবে না' },
   { key: 'skip_if_answered', label: 'পরে কল রিসিভ হলে SMS বাদ দেবে', type: 'bool', def: 1 },
+  { key: 'agent_sticky_days', label: 'একজন কলার কত দিন একই অফিসারের কাছে থাকবেন', type: 'int', def: 7, min: 0, max: 365, help: 'অফিসার দেওয়ার (বা অফিসার কল ধরার) দিন থেকে এত দিন যতবারই কল দিন, একই অফিসারের নাম-নাম্বার যাবে। এর পরে আবার কল দিলে পালা অনুযায়ী অন্য অফিসার দেওয়া হবে। ০ দিলে সবসময় একই অফিসার' },
   { key: 'cooldown_days', label: 'একই নাম্বারে আবার SMS যাওয়ার আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365, help: '০ দিলে প্রতিবার মিসড কলে SMS যাবে (সুপারিশ করা হয় না)' },
   { key: 'quiet_start', label: 'SMS বন্ধ থাকার শুরু (২৪ ঘণ্টার সময়)', type: 'time', def: '22:00' },
   { key: 'quiet_end', label: 'SMS বন্ধ থাকার শেষ', type: 'time', def: '08:00', help: 'শুরু আর শেষ একই দিলে সারাদিন SMS যাবে। বন্ধ সময়ের SMS সকালে যাবে' },
@@ -231,6 +232,11 @@ function init(dbPath) {
     if (!cols.has('kind')) db.exec(`ALTER TABLE ${table} ADD COLUMN kind TEXT NOT NULL DEFAULT 'missed'`);
   }
   if (upgradeTimeout) db.exec('UPDATE sites SET request_timeout_minutes = 20 WHERE request_timeout_minutes <= 10');
+  const callerCols = new Set(db.prepare('PRAGMA table_info(callers)').all().map((c) => c.name));
+  if (!callerCols.has('agent_since')) {
+    db.exec('ALTER TABLE callers ADD COLUMN agent_since TEXT');
+    db.exec('UPDATE callers SET agent_since = COALESCE(last_sms_at, first_seen) WHERE agent_id IS NOT NULL');
+  }
   const voiceCols = new Set(db.prepare('PRAGMA table_info(voice_log)').all().map((c) => c.name));
   if (!voiceCols.has('cost')) db.exec('ALTER TABLE voice_log ADD COLUMN cost TEXT');
   if (!voiceCols.has('bill_duration')) db.exec('ALTER TABLE voice_log ADD COLUMN bill_duration INTEGER');

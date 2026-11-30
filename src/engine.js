@@ -31,12 +31,24 @@ function activeAgents(siteId) {
     .all(siteId);
 }
 
+// কলারের অফিসার এখনো বহাল আছে কিনা: "কত দিন একই অফিসার" সময়ের ভেতরে (০ = সবসময়)
+function ownershipValid(site, caller) {
+  const days = Number(site.agent_sticky_days);
+  if (!(days > 0)) return true;
+  const since = caller.agent_since || caller.first_seen;
+  return !since || since >= time.addMinutes(time.now(), -days * 24 * 60);
+}
+
 function assignAgent(site, callerNumber) {
   const d = db();
   const caller = d.prepare('SELECT * FROM callers WHERE site_id = ? AND number = ?').get(site.id, callerNumber);
+  let expired = false;
   if (caller && caller.agent_id) {
     const current = d.prepare('SELECT * FROM agents WHERE id = ? AND site_id = ?').get(caller.agent_id, site.id);
-    if (current && current.active) return current; // আগের এজেন্টই থাকবে
+    if (current && current.active) {
+      if (ownershipValid(site, caller)) return current; // সময়ের ভেতরে — আগের অফিসারই থাকবে
+      expired = true;
+    }
   }
   const list = activeAgents(site.id);
   if (!list.length) return null;
@@ -46,20 +58,17 @@ function assignAgent(site, callerNumber) {
   const last = fresh.rr_last_agent_id
     ? d.prepare('SELECT * FROM agents WHERE id = ?').get(fresh.rr_last_agent_id)
     : null;
-  let next = list[0];
-  if (last) {
-    const after = list.find(
-      (a) => a.sort_order > last.sort_order || (a.sort_order === last.sort_order && a.id > last.id)
-    );
-    if (after) next = after;
-  }
+  const after = (ref) => list.find((a) => a.sort_order > ref.sort_order || (a.sort_order === ref.sort_order && a.id > ref.id)) || list[0];
+  let next = last ? after(last) : list[0];
+  // সময় পার হওয়ার পরে নতুন অফিসার — আগের জনই আবার পড়লে তার পরের জন
+  if (expired && next.id === caller.agent_id && list.length > 1) next = after(next);
   d.prepare('UPDATE sites SET rr_last_agent_id = ? WHERE id = ?').run(next.id, site.id);
   d.prepare(
-    `INSERT INTO callers (site_id, number, agent_id, first_seen) VALUES (?, ?, ?, ?)
-     ON CONFLICT(site_id, number) DO UPDATE SET agent_id = excluded.agent_id`
-  ).run(site.id, callerNumber, next.id, time.now());
+    `INSERT INTO callers (site_id, number, agent_id, first_seen, agent_since) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(site_id, number) DO UPDATE SET agent_id = excluded.agent_id, agent_since = excluded.agent_since`
+  ).run(site.id, callerNumber, next.id, time.now(), time.now());
   if (caller && caller.agent_id && caller.agent_id !== next.id) {
-    dbm.logEvent(site.id, 'info', `${callerNumber}: আগের এজেন্ট বন্ধ থাকায় নতুন এজেন্ট ${next.name} দেওয়া হলো`);
+    dbm.logEvent(site.id, 'info', expired ? `${callerNumber}: ${site.agent_sticky_days} দিন পার হওয়ায় নতুন অফিসার ${next.name} দেওয়া হলো` : `${callerNumber}: আগের এজেন্ট বন্ধ থাকায় নতুন এজেন্ট ${next.name} দেওয়া হলো`);
   }
   return next;
 }
@@ -158,12 +167,14 @@ function handleReceived(site, call) {
   const agent = agentByLine(site.id, sms.localNumber(call.called));
   if (!agent) return 'unmatched';
   // যে অফিসারের সাথে কথা হয়েছে, গ্রাহক এখন থেকে তাঁরই — পরের মিসড কলেও তাঁর নাম্বার যাবে
-  db()
-    .prepare(
-      `INSERT INTO callers (site_id, number, agent_id, first_seen) VALUES (?, ?, ?, ?)
-       ON CONFLICT(site_id, number) DO UPDATE SET agent_id = excluded.agent_id`
-    )
-    .run(site.id, caller, agent.id, call.date);
+  // একই অফিসার সময়ের ভেতরে আবার ধরলে গোনা নতুন করে শুরু হয় না; অন্য অফিসার ধরলে (বা সময় পার হয়ে থাকলে) আজ থেকে নতুন করে গোনা
+  const d = db();
+  const prev = d.prepare('SELECT * FROM callers WHERE site_id = ? AND number = ?').get(site.id, caller);
+  const keep = prev && prev.agent_id === agent.id && prev.agent_since && ownershipValid(site, prev);
+  d.prepare(
+    `INSERT INTO callers (site_id, number, agent_id, first_seen, agent_since) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(site_id, number) DO UPDATE SET agent_id = excluded.agent_id, agent_since = excluded.agent_since`
+  ).run(site.id, caller, agent.id, call.date, keep ? prev.agent_since : time.now());
   if (site.mobile_only && !sms.isMobile(caller)) return 'not_mobile';
   let r = 'owned';
   if (site.received_sms_enabled) r = queueSms(site, caller, call.date, 'received', agent.id);
