@@ -115,6 +115,22 @@ function createApp() {
     const min = Math.floor((Date.now() - p.since) / 60000);
     return `<div class="warn">এখন mConnex থেকে কল টানা চলছে (${min ? `${min} মিনিট ধরে` : 'এইমাত্র শুরু'})। শেষ হলে নিচের অবস্থা বদলাবে — পেজটা রিফ্রেশ করুন।</div>`;
   }
+  function coverageBox(s) {
+    const j = engine.jobStats(s.id);
+    const delay = engine.arrivalDelay(s.id);
+    const lines = [];
+    if (j.running) {
+      const min = Math.floor((Date.now() - j.running.since) / 60000);
+      lines.push(`এখন আনা হচ্ছে: ${esc(j.running.job.start_at.slice(5, 16))}–${esc(j.running.job.end_at.slice(11, 16))}${j.running.job.record_only ? ' (পুরনো কল)' : ''} — ${min ? `${min} মিনিট ধরে` : 'এইমাত্র শুরু'}`);
+    }
+    if (j.neverFetched.c) lines.push(`<b style="color:var(--amber)">${j.neverFetched.c}টি সময়ের অংশ এখনো একবারও আনা হয়নি</b> (সবচেয়ে পুরনো ${esc(String(j.neverFetched.oldest).slice(5, 16))}) — একে একে আসছে`);
+    lines.push(`এখনই করার: ${j.dueNow}টি · পরে আবার দেখার জন্য অপেক্ষায়: ${j.waiting}টি${j.avgSeconds ? ` · প্রতিটা অংশে গড়ে ${Math.max(1, Math.round(j.avgSeconds / 60))} মিনিট লাগছে` : ''}`);
+    if (j.failing) lines.push(`<span style="color:var(--red)">${j.failing}টি অংশ ব্যর্থ হয়েছে — নিজে থেকে পরে আবার চেষ্টা হবে</span>`);
+    if (j.gaveUp) lines.push(`<span style="color:var(--red)">${j.gaveUp}টি অংশ ৩ দিনেও আনা যায়নি (শেষ ৭ দিনে) — ইভেন্ট ট্যাবে বিস্তারিত</span>`);
+    lines.push(`শেষ ২৪ ঘণ্টায় পিছনের চেকে বাদ পড়া/দেরিতে ওঠা <b>${j.found24h}</b>টি কল ধরা পড়েছে`);
+    if (delay) lines.push(`কল আমাদের কাছে পৌঁছাতে দেরি (শেষ ২৪ ঘণ্টা, ${delay.n}টি কল): অর্ধেক ${delay.p50} মিনিটের মধ্যে, ৯০% ${delay.p90} মিনিটের মধ্যে, সবচেয়ে দেরি ${delay.max} মিনিট`);
+    return `<div style="margin-top:10px;padding-top:10px;border-top:1px solid #e6e9e4"><b>পিছনের চেক</b> <span class="help">(ফাঁক পূরণ আর দেরিতে ওঠা কল ধরা)</span><div class="help" style="line-height:1.8">${lines.join('<br>')}</div></div>`;
+  }
   function loadSite(req, res, next) {
     const site = db.prepare('SELECT * FROM sites WHERE id = ?').get(Number(req.params.id));
     if (!site) return res.redirect('/');
@@ -182,7 +198,8 @@ ${s.voice_enabled ? `<div class="stat"><b>${s.dry_run ? st.voiceDryToday : st.vo
 ${st.voiceCostToday ? `<div class="stat"><b>${st.voiceCostToday}</b><small>আজ ভয়েস কলের খরচ (টাকা)</small></div>` : ''}
 <div class="stat"><b>${st.voiceQueued}</b><small>ভয়েস কল লাইনে</small></div>` : ''}</div>
 <div class="card"><h2>অবস্থা</h2>${pollingNote(s.id)}<p>শেষ চেক: <b>${esc(s.last_poll_at || 'এখনো হয়নি')}</b><br><span class="muted">${esc(s.last_poll_status || '')}</span>
-${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক: ${esc(s.next_poll_at.slice(11, 16))}-এর পরে${s.next_sweep_at ? ` · পরের নিরাপত্তা চেক: ${esc(s.next_sweep_at.slice(11, 16))}-এর পরে` : ''}</span>` : ''}</p>
+${s.enabled && s.next_poll_at ? `<br><span class="muted">পরের চেক: ${esc(s.next_poll_at.slice(11, 16))}-এর পরে</span>` : ''}</p>
+${coverageBox(s)}
 <div class="row"><form method="post" action="/sites/${s.id}/poll"><button class="btn">এখনই কল চেক করুন</button></form>
 <form method="post" action="/sites/${s.id}/test-login"><button class="btn ghost">mConnex লগইন টেস্ট</button></form></div></div>
 <div class="card"><h2>টেস্ট SMS পাঠান</h2><p class="help">SMS কোম্পানি: <b>${esc(sms.providerOf(s).label)}</b> · API: <code>${esc(sms.providerOf(s).sendUrl(s))}</code>। এটা টেস্ট মোড চালু থাকলেও আসল SMS পাঠায় — নিজের নাম্বার দিয়ে দেখুন লেখাটা কেমন যায়।</p>
@@ -221,6 +238,8 @@ ${actions ? `<td>${r.status === 'failed' ? `<form method="post" action="/sites/$
 
   app.post('/sites/:id/poll', loadSite, (req, res) => {
     const r = engine.startPoll(req.site.id);
+    const j = engine.startJob(req.site.id, { ignoreGap: true }); // পিছনের চেকের পরের অংশটাও এখনই
+    if (j.started) j.promise.then(() => engine.sendQueue(req.site.id)).catch(() => {});
     if (r.busy) flash(req, 'ok', 'কল টানা আগে থেকেই চলছে — শেষ হলে এখানে ফলাফল দেখাবে');
     else {
       // শেষ হলে লাইনের SMS-ও পাঠিয়ে দেয়
@@ -486,8 +505,8 @@ ${archiveCard(s, date)}`
     const jobBox = job
       ? `<div class="${job.running ? 'warn' : 'flash ok'}" style="margin-bottom:12px">${
           job.running
-            ? `পুরনো কল আনা চলছে: ${job.doneDays}/${job.totalDays} দিন শেষ${job.current ? ` (এখন ${esc(job.current)})` : ''}, ${job.added}টি নতুন কল জমা হয়েছে। mConnex ধীর, তাই প্রতিটা দিনে কয়েক মিনিট লাগতে পারে — পেজ রিফ্রেশ করে দেখুন।`
-            : `শেষ বার (${esc(job.from)} থেকে ${esc(job.to)}): ${job.doneDays}/${job.totalDays} দিন, ${job.seen}টি কল দেখা, ${job.added}টি নতুন জমা${job.cancelled ? ' — বাতিল করা হয়েছিল' : ''}${job.errors.length ? `। সমস্যা: ${esc(job.errors.slice(0, 3).join(' / '))}` : ''}`
+            ? `পুরনো কল আনা চলছে (${esc(job.from)} থেকে ${esc(job.to)}): ${job.done || 0}/${job.total} ঘণ্টা শেষ, ${job.added}টি নতুন কল জমা হয়েছে${job.failing ? `, ${job.failing}টি অংশ ব্যর্থ — পরে আবার চেষ্টা হবে` : ''}। mConnex খুব ধীর, তাই প্রতি ঘণ্টার কল আনতে ১০–২০ মিনিট লাগতে পারে; নতুন কলের কাজ আগে হয়, এটা তার ফাঁকে চলে।`
+            : `শেষ বার (${esc(job.from)} থেকে ${esc(job.to)}): ${job.done}/${job.total} ঘণ্টা, ${job.seen}টি কল দেখা, ${job.added}টি নতুন জমা${job.gave_up ? `, ${job.gave_up}টি অংশ আনা যায়নি` : ''}`
         }</div>${job.running ? `<form method="post" action="/sites/${s.id}/backfill/cancel" style="margin-bottom:12px"><button class="btn small ghost">বাতিল করুন</button></form>` : ''}`
       : '';
     return `<div class="card"><h2>জমা থাকা কলের ডেটাবেস</h2>
@@ -495,7 +514,7 @@ ${archiveCard(s, date)}`
 <div class="row" style="margin-bottom:14px"><a class="btn small ghost" href="/sites/${s.id}/calls.csv">সব কলের CSV ডাউনলোড</a>
 <a class="btn small ghost" href="/sites/${s.id}/calls.csv?view=missed">সব মিসড কলের CSV</a></div>
 <h2 style="margin-top:8px">পুরনো কল mConnex থেকে আনুন</h2>
-<p class="help">সিস্টেম চালুর আগের দিনগুলোর কলও mConnex থেকে এনে এখানে জমা রাখা যায়। এগুলো শুধু রেকর্ড হয় — কখনো SMS বা ভয়েস কল যায় না। ${esc(lastDay)}-এর পরের কল বট নিয়মিত নিজেই টানছে। একবারে সর্বোচ্চ ১২০ দিন।</p>
+<p class="help">সিস্টেম চালুর আগের দিনগুলোর কলও mConnex থেকে এনে এখানে জমা রাখা যায়। এগুলো শুধু রেকর্ড হয় — কখনো SMS বা ভয়েস কল যায় না। ${esc(lastDay)}-এর পরের কল বট নিয়মিত নিজেই টানছে। একবারে সর্বোচ্চ ১২০ দিন। mConnex ধীর বলে প্রতিদিনের কল আনতে কয়েক ঘণ্টা লাগতে পারে — অল্প দিন দিয়ে শুরু করুন।</p>
 ${jobBox}
 ${job && job.running ? '' : `<form method="post" action="/sites/${s.id}/backfill" class="row">
 <label class="row" style="gap:6px">থেকে <input type="date" name="from" required max="${esc(lastDay)}" style="max-width:170px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px"></label>
@@ -515,12 +534,12 @@ ${
 
   app.post('/sites/:id/backfill', loadSite, (req, res) => {
     const r = backfill.start(req.site.id, String(req.body.from || ''), String(req.body.to || ''));
-    flash(req, r.error ? 'err' : 'ok', r.error || `পুরনো কল আনা শুরু হয়েছে: ${r.from} থেকে ${r.to} (${r.days} দিন)। পেছনে চলবে — মাঝে মাঝে পেজ রিফ্রেশ করে দেখুন।`);
+    flash(req, r.error ? 'err' : 'ok', r.error || `পুরনো কল আনা লাইনে দেওয়া হয়েছে: ${r.from} থেকে ${r.to} (${r.parts}টি ১ ঘণ্টার অংশ)। পেছনে ধীরে ধীরে চলবে — মাঝে মাঝে পেজ রিফ্রেশ করে দেখুন।`);
     back(req, res, '/calls');
   });
   app.post('/sites/:id/backfill/cancel', loadSite, (req, res) => {
-    backfill.cancel(req.site.id);
-    flash(req, 'ok', 'বাতিল করা হচ্ছে — এখনকার দিনটা শেষ হলে থামবে');
+    const n = backfill.cancel(req.site.id);
+    flash(req, 'ok', `বাতিল হয়েছে — ${n}টি বাকি অংশ সরানো হলো`);
     back(req, res, '/calls');
   });
 
@@ -881,7 +900,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
     const groups = [
       ['সাধারণ', ['name', 'enabled', 'dry_run']],
       ['mConnex', ['mconnex_login', 'mconnex_password', 'hotlines']],
-      ['কল চেক', ['poll_min_minutes', 'poll_max_minutes', 'overlap_min_minutes', 'overlap_max_minutes', 'sweep_minutes', 'lookback_minutes', 'deep_sweep_minutes', 'deep_lookback_hours', 'page_limit', 'request_timeout_minutes']],
+      ['কল চেক', ['poll_min_minutes', 'poll_max_minutes', 'overlap_min_minutes', 'overlap_max_minutes', 'live_window_max_minutes', 'slice_minutes', 'recheck_minutes', 'recheck2_hours', 'backlog_max_hours', 'page_limit', 'request_timeout_minutes']],
       ['SMS-এর নিয়ম', ['max_missed_age_minutes', 'sms_delay_minutes', 'skip_if_answered', 'cooldown_days', 'quiet_start', 'quiet_end', 'mobile_only', 'max_sms_per_run']],
       ['SMS কোম্পানি', ['sms_provider', 'sms_api_url', 'sms_sender_id', 'sms_client_id', 'sms_client_secret', 'sms_api_key']],
       ['SMS-এর লেখা', ['sms_template']],

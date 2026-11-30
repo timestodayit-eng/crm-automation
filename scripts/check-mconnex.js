@@ -39,12 +39,12 @@ async function step(label, fn) {
     return `${user.companyname || ''} ${user.hotline || ''}`.trim();
   });
   if (!loggedIn) return;
-  await step('শেষ ১ ঘণ্টার কল (১৫টা)', async () => {
-    const rows = await mconnex.fetchCalls({ ...site, page_limit: 15 }, time.minutesAgo(60), time.now());
-    return `${rows.length}টি কল`;
-  });
-  await step(`শেষ ${site.lookback_minutes} মিনিটের সব কল (প্রতি পেজে ${site.page_limit}টা)`, async () => {
-    const rows = await mconnex.fetchCalls(site, time.minutesAgo(site.lookback_minutes), time.now());
-    return `${rows.length}টি কল`;
-  });
+  // mConnex কত ধীর: ছোট থেকে বড় সময় চেয়ে প্রতিটায় কত সেকেন্ড লাগে
+  for (const m of [5, 15, 30]) {
+    const ok = await step(`শেষ ${m} মিনিটের সব কল`, async () => {
+      const rows = await mconnex.fetchCalls(site, time.minutesAgo(m), time.now());
+      return `${rows.length}টি কল`;
+    });
+    if (!ok) break;
+  }
 })();

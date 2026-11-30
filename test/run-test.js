@@ -260,11 +260,12 @@ async function main() {
   const A = addAgent('Agent A', '01711000001', 1);
   const B = addAgent('Agent B', '01711000002', 2);
   const C = addAgent('Agent C', '01711000003', 3);
+  const minutesDiff = (x, y) => (time.parse(y) - time.parse(x)) / 60000;
   const agentOf = (n) => db.prepare('SELECT agent_id FROM callers WHERE site_id = ? AND number = ?').get(siteId, n)?.agent_id;
   const lastSms = (n) => smsSent.filter((s) => s.number === '88' + n).pop();
 
   console.log('\n১. প্রথম সিঙ্ক — পুরনো কলে SMS যাবে না');
-  for (let i = 0; i < 25; i++) mock.rows.push(call(`0170000${String(i).padStart(4, '0')}`, 'MISSED CALL', 30 + i));
+  for (let i = 0; i < 25; i++) mock.rows.push(call(`0170000${String(i).padStart(4, '0')}`, 'MISSED CALL', 2 + i * 0.4)); // প্রথম চেক শেষ ২০ মিনিট দেখে
   await engine.runSite(siteId, { force: true });
   ok(db.prepare('SELECT COUNT(*) c FROM calls').get().c === 25, '২৫টি পুরনো কল রেকর্ড হয়েছে (৩ পেজ জুড়ে)');
   ok(smsSent.length === 0, 'পুরনো কলারদের কোনো SMS যায়নি');
@@ -294,32 +295,46 @@ async function main() {
   ok(!smsSent.some((s) => s.number.includes('01810000005')), 'রিসিভ হওয়া কলে SMS যায়নি');
   ok(!smsSent.some((s) => s.number.includes('01810000006')), 'অন্য হটলাইনের মিসড কলে SMS যায়নি');
 
-  console.log('\n২ক. পিছনে দেখার সময় বাড়ালেও পুরনো মিসড কলে SMS নয়');
-  db.prepare('UPDATE sites SET lookback_minutes = 1440, page_limit = 100, next_sweep_at = NULL WHERE id = ?').run(siteId); // নিরাপত্তা চেক জোর করে
+  const jobsOf = (where = '1=1', ...p) => db.prepare(`SELECT * FROM fetch_jobs WHERE site_id = ? AND ${where} ORDER BY start_at`).all(siteId, ...p);
+  const makeDue = (where = 'done = 0') => db.prepare(`UPDATE fetch_jobs SET due_at = ? WHERE site_id = ? AND ${where}`).run(time.minutesAgo(0.1), siteId);
+
+  console.log('\n২ক. পিছনের অনেক সময় আবার আনলেও পুরনো মিসড কলে SMS নয়');
+  db.prepare('UPDATE sites SET page_limit = 100 WHERE id = ?').run(siteId);
   for (let i = 0; i < 40; i++) mock.rows.push(call(`0175000${String(i).padStart(4, '0')}`, 'MISSED CALL', 180 + i * 10)); // ৩–৯ ঘণ্টা আগের, আগে কখনো দেখা হয়নি
   mock.rows.push(call('01750009999', 'MISSED CALL', 70)); // প্রথম সিঙ্কের আগের (৭০ মিনিট আগে)
+  const siteRow = () => db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId);
+  const parts = engine.queueRange(siteRow(), time.minutesAgo(600), time.minutesAgo(15), 'gap');
+  ok(parts === 39, `৯ ঘণ্টা ৪৫ মিনিট সময় ১৫ মিনিটের ${parts}টি ছোট অংশে ভাগ হয়েছে`);
   let before2 = smsSent.length;
   await engine.runSite(siteId, { force: true });
   ok(smsSent.length === before2, `৪১টি পুরনো মিসড কল নতুন ধরা পড়লেও কোনো SMS যায়নি (গেছে ${smsSent.length - before2})`);
   ok(db.prepare("SELECT COUNT(*) c FROM sms_log WHERE caller LIKE '01750%'").get().c === 0, 'পুরনো কলগুলো SMS লাইনেও ওঠেনি');
   ok(db.prepare("SELECT COUNT(*) c FROM calls WHERE caller LIKE '01750%'").get().c === 41, 'তবে কলগুলো মিসড কল তালিকায় রেকর্ড হয়েছে');
-  ok(/৪১|41টি পুরনো মিসড কল বাদ/.test(db.prepare('SELECT last_poll_status FROM sites WHERE id = ?').get(siteId).last_poll_status), 'অবস্থায় "পুরনো মিসড কল বাদ" দেখাচ্ছে');
-  db.prepare('UPDATE sites SET lookback_minutes = 60, page_limit = 10 WHERE id = ?').run(siteId);
+  ok(jobsOf("kind = 'gap' AND verified_min < 0").length === 0, 'সব অংশ অন্তত একবার আনা হয়েছে');
+  ok(db.prepare("SELECT COUNT(*) c FROM events WHERE message LIKE '%দেরিতে পাওয়া মিসড কল%শুধু রেকর্ড%'").get().c > 0, 'ইভেন্টে "দেরিতে পাওয়া মিসড কল শুধু রেকর্ড হলো" দেখাচ্ছে');
+  db.prepare('UPDATE sites SET page_limit = 10 WHERE id = ?').run(siteId);
 
-  console.log('\n২খ. mConnex বন্ধ থাকলে পরে ফিরে এসে সেই সময়ের কল ধরে');
+  console.log('\n২খ. mConnex বন্ধ থাকলে ফাঁকটা ছোট অংশে লাইনে থাকে, ফিরে এলে আসে');
   await engine.runSite(siteId, { force: true }); // সফল চেক — last_ok_end এখন
   // ধরি প্রথম সিঙ্ক অনেক আগে, আর শেষ সফল চেক ১০০ মিনিট আগে
   db.prepare('UPDATE sites SET last_ok_end = ?, baseline_at = ? WHERE id = ?').run(time.minutesAgo(100), time.minutesAgo(600), siteId);
+  db.prepare("DELETE FROM fetch_jobs WHERE site_id = ? AND kind = 'gap'").run(siteId);
   mock.down = true;
   await engine.runSite(siteId, { force: true });
   const downSt = db.prepare('SELECT last_poll_status FROM sites WHERE id = ?').get(siteId).last_poll_status;
   ok(/সাময়িকভাবে উত্তর দিচ্ছে না \(HTTP 504\)/.test(downSt) && !/DOCTYPE/.test(downSt), 'mConnex 504 দিলে HTML ছাড়া পরিষ্কার বাংলা ত্রুটি দেখায়');
-  mock.rows.push(call('01760000001', 'MISSED CALL', 90)); // বন্ধ থাকার সময়ের কল, পিছনে দেখার ৬০ মিনিটের বাইরে
+  const gapJobs = jobsOf("kind = 'gap'");
+  ok(gapJobs.length >= 6 && gapJobs.length <= 7 && gapJobs.every((j) => minutesDiff(j.start_at, j.end_at) <= 15.01), `নিয়মিত চেক শুধু শেষ ২০ মিনিট চেয়েছে; বাকি ৮৫ মিনিটের ফাঁক ${gapJobs.length}টি ১৫ মিনিটের অংশে লাইনে`);
+  ok(gapJobs.every((j) => j.tries === 1 && j.last_error && j.due_at > time.now()), 'mConnex বন্ধ থাকায় অংশগুলো ব্যর্থ — মুছে যায়নি, পরে আবার চেষ্টার জন্য লাইনে আছে');
+  await engine.startPoll(siteId).promise; // আবার ব্যর্থ
+  ok(jobsOf("kind = 'gap'").length <= gapJobs.length + 1, 'আবার ব্যর্থ হলেও একই ফাঁক দ্বিতীয়বার লাইনে ওঠেনি');
+  mock.rows.push(call('01760000001', 'MISSED CALL', 90)); // বন্ধ থাকার সময়ের কল
   mock.down = false;
-  before2 = smsSent.length;
+  makeDue("kind = 'gap'"); // সময় পার হলো — আবার চেষ্টার পালা
   await engine.runSite(siteId, { force: true });
   ok(!!lastSms('01760000001'), 'mConnex ফিরে এলে বন্ধ থাকার সময়ের (৯০ মিনিট আগের) মিসড কলেও SMS গেছে');
   ok(db.prepare('SELECT last_ok_end FROM sites WHERE id = ?').get(siteId).last_ok_end > time.minutesAgo(1), 'শেষ সফল চেকের সময় আপডেট হয়েছে');
+  ok(jobsOf("kind = 'gap' AND (tries > 0 OR verified_min < 0)").length === 0, 'ফাঁকের সব অংশ এবার আনা হয়েছে');
 
   console.log('\n২খ-২. mConnex চাওয়ার চেয়ে কম কল দিলে / দেরিতে কল উঠলে');
   {
@@ -328,7 +343,7 @@ async function main() {
     for (let i = 0; i < 250; i++) bulk.push({ ...call(`0175${String(i).padStart(7, '0')}`, i % 5 ? 'MISSED CALL' : 'ANSWERED', 200 + i * 0.1), date: time.minutesAgo(600 + i) });
     const saved = mock.rows;
     mock.rows = bulk;
-    const s0 = db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId);
+    const s0 = siteRow();
     mock.maxLimit = 100;
     const got = await mconnex.fetchCalls({ ...s0, page_limit: 500 }, time.minutesAgo(900), time.now());
     ok(got.length === 250, `৫০০ চাইলে mConnex ১০০ দিলেও "মোট" দেখে পরের পেজগুলো এনে সব ২৫০টা পেয়েছে (${got.length})`);
@@ -339,22 +354,47 @@ async function main() {
     mock.ignorePage = false;
     mock.maxLimit = 0;
     mock.rows = saved;
-    // দেরিতে ওঠা কল: ৩ ঘণ্টা আগের কল mConnex-এ এখন উঠল — সাধারণ ও নিরাপত্তা চেকে ধরা পড়ে না, গভীর চেকে পড়ে
+    // নিয়মিত চেকের পরে সেই সময়টা পরে আবার দেখার জন্য লাইনে ওঠে
+    db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
+    await engine.startPoll(siteId).promise;
+    const rc = jobsOf("kind = 'recheck'");
+    const rcIn = rc.length ? minutesDiff(time.now(), rc[0].due_at) : -1;
+    ok(rc.length === 1 && rcIn >= 59 && rcIn <= 65, `নিয়মিত চেকের সময়টা প্রায় ১ ঘণ্টা পরে আবার দেখার জন্য লাইনে উঠেছে (${rcIn.toFixed(0)} মিনিট পরে)`);
+    // অনেক দেরিতে ওঠা কল: ৩ ঘণ্টা আগের কল mConnex-এ এখন উঠল
     const late = call('01750099999', 'MISSED CALL', 180);
     mock.rows.push(late);
-    db.prepare('UPDATE sites SET last_ok_end = ?, next_sweep_at = ?, next_deep_at = ? WHERE id = ?').run(time.minutesAgo(3), time.addMinutes(time.now(), 30), time.addMinutes(time.now(), 30), siteId);
     await engine.startPoll(siteId).promise;
-    ok(!db.prepare('SELECT 1 FROM calls WHERE linked_id = ?').get(late.linkedId), 'সাধারণ চেকে ৩ ঘণ্টা আগের দেরিতে ওঠা কল ধরা পড়ে না (প্রত্যাশিত)');
-    db.prepare('UPDATE sites SET next_deep_at = ? WHERE id = ?').run(time.minutesAgo(1), siteId);
-    await engine.startPoll(siteId).promise;
-    const st = db.prepare('SELECT last_poll_status, next_deep_at FROM sites WHERE id = ?').get(siteId);
-    ok(!!db.prepare('SELECT 1 FROM calls WHERE linked_id = ?').get(late.linkedId) && st.last_poll_status.includes('গভীর চেক'), 'গভীর চেকে দেরিতে ওঠা কলটা ধরা পড়েছে');
-    const nextDeep = (time.parse(st.next_deep_at) - Date.now()) / 60000;
-    ok(nextDeep >= 134 && nextDeep <= 226, `পরের গভীর চেক প্রায় ৩ ঘণ্টা পরে, এলোমেলো (${nextDeep.toFixed(0)} মিনিট)`);
+    ok(!db.prepare('SELECT 1 FROM calls WHERE linked_id = ?').get(late.linkedId), 'নিয়মিত চেকে ৩ ঘণ্টা আগের দেরিতে ওঠা কল আসে না (প্রত্যাশিত)');
+    // ধরি সেই সময়ের অংশটা ১ ঘণ্টা পরে একবার দেখা হয়েছিল, এখন ৬ ঘণ্টার দ্বিতীয় দেখা — (সময় এগিয়ে নিয়ে)
+    engine.queueRange(siteRow(), time.minutesAgo(190), time.minutesAgo(175), 'gap');
+    db.prepare("UPDATE fetch_jobs SET verified_min = 60, passes = 1 WHERE site_id = ? AND kind = 'gap'").run(siteId);
+    await engine.drainJobs(siteId);
+    ok(!!db.prepare('SELECT 1 FROM calls WHERE linked_id = ?').get(late.linkedId), 'পরে আবার দেখার সময় দেরিতে ওঠা কলটা ধরা পড়েছে');
+    const g = jobsOf("kind = 'gap'")[0];
+    const gIn = minutesDiff(time.now(), g.due_at);
+    ok(!g.done && gIn >= 180 && gIn <= 190, `তার পরে ৬ ঘণ্টার দেখা বাকি — সেই সময় শেষের ৬ ঘণ্টা পরে (${gIn.toFixed(0)} মিনিট পরে)`);
+    engine.queueRange(siteRow(), time.minutesAgo(435), time.minutesAgo(420), 'gap'); // ৭ ঘণ্টা আগের অংশ — সব দেখার সময় পার
+    await engine.drainJobs(siteId);
+    ok(jobsOf("kind = 'gap' AND done = 1").length === 1, '৬ ঘণ্টার বেশি পরে দেখা অংশ আর লাইনে থাকে না — সব দেখা শেষ');
     ok(!lastSms('01750099999'), '২ ঘণ্টার বেশি পুরনো দেরিতে পাওয়া মিসড কলে SMS যায়নি (সীমা অনুযায়ী শুধু রেকর্ড)');
+    // অনেক পুরনো অংশ বারবার ব্যর্থ হলে শেষে বাদ
+    db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
+    engine.queueRange(siteRow(), time.minutesAgo(80 * 60), time.minutesAgo(80 * 60 - 15), 'gap');
+    db.prepare('UPDATE fetch_jobs SET tries = 4 WHERE site_id = ?').run(siteId);
+    mock.down = true;
+    await engine.drainJobs(siteId);
+    mock.down = false;
+    ok(jobsOf('gave_up = 1').length === 1, '৩ দিনের বেশি পুরনো অংশ ৫ বার ব্যর্থ হলে বাদ দেওয়া হয় (ইভেন্টে লেখা থাকে)');
+    engine.queueRange(siteRow(), time.minutesAgo(120), time.minutesAgo(105), 'gap');
+    db.prepare("UPDATE fetch_jobs SET tries = 9 WHERE site_id = ? AND gave_up = 0").run(siteId);
+    mock.down = true;
+    await engine.drainJobs(siteId);
+    mock.down = false;
+    ok(jobsOf('gave_up = 0 AND done = 0 AND tries = 10').length === 1, 'সাম্প্রতিক অংশ যতবারই ব্যর্থ হোক, বাদ যায় না — আবার চেষ্টা চলতে থাকে');
+    db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
   }
 
-  console.log('\n২গ. এলোমেলো বিরতি, ওভারল্যাপ আর নিরাপত্তা চেক');
+  console.log('\n২গ. এলোমেলো বিরতি, ওভারল্যাপ আর দেরিতে ওঠা কল');
   const engineMod = engine;
   const gaps = [];
   for (let i = 0; i < 25; i++) {
@@ -365,20 +405,35 @@ async function main() {
   ok(gaps.every((g) => g >= 4.9 && g <= 10.05), `পরের চেক সবসময় ৫–১০ মিনিটের মধ্যে (${Math.min(...gaps).toFixed(1)}–${Math.max(...gaps).toFixed(1)})`);
   ok(new Set(gaps.map((g) => g.toFixed(2))).size > 15, 'প্রতিবার বিরতি আলাদা — কোনো নির্দিষ্ট ছন্দ নেই');
   // সাধারণ চেকের জানালা = শেষ সফল চেকের শেষ − ওভারল্যাপ
-  db.prepare('UPDATE sites SET overlap_min_minutes = 2, overlap_max_minutes = 4, last_ok_end = ?, next_sweep_at = ? WHERE id = ?').run(time.minutesAgo(6), time.addMinutes(time.now(), 30), siteId);
+  db.prepare('UPDATE sites SET overlap_min_minutes = 2, overlap_max_minutes = 4, last_ok_end = ? WHERE id = ?').run(time.minutesAgo(6), siteId);
+  db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
   await engineMod.startPoll(siteId).promise;
   const mWin = /শেষ (\d+) মিনিটের/.exec(db.prepare('SELECT last_poll_status FROM sites WHERE id = ?').get(siteId).last_poll_status);
   ok(mWin && Number(mWin[1]) >= 8 && Number(mWin[1]) <= 10, `৬ মিনিট পরের চেক ৮–১০ মিনিট পিছনের কল টেনেছে (${mWin && mWin[1]} মিনিট)`);
-  // দেরিতে ওঠা কল: সাধারণ চেকে বাদ পড়ে, নিরাপত্তা চেকে ধরা পড়ে
+  // শেষ সফল চেক ৪০ মিনিট আগে হলে: এখন শুধু ১৫ মিনিট, বাকিটা পিছনের চেকে
+  db.prepare('UPDATE sites SET last_ok_end = ? WHERE id = ?').run(time.minutesAgo(40), siteId);
+  await engineMod.startPoll(siteId).promise;
+  const m2 = /শেষ (\d+) মিনিটের/.exec(db.prepare('SELECT last_poll_status FROM sites WHERE id = ?').get(siteId).last_poll_status);
+  ok(m2 && Number(m2[1]) === 20 && jobsOf("kind = 'gap'").length === 2, `৪০ মিনিট পরে: নিয়মিত চেক ২০ মিনিট চেয়েছে, বাকি ২২–২৪ মিনিট ${jobsOf("kind = 'gap'").length}টি অংশে লাইনে`);
+  // সীমার চেয়ে সামান্য বেশি হলে (২৩ মিনিট) আলাদা অংশ না বানিয়ে একবারেই
+  db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
+  db.prepare('UPDATE sites SET last_ok_end = ? WHERE id = ?').run(time.minutesAgo(20), siteId);
+  await engineMod.startPoll(siteId).promise;
+  ok(jobsOf("kind = 'gap'").length === 0, 'সীমার চেয়ে ২–৪ মিনিট বেশি হলে আলাদা ছোট অংশ বানায় না');
+  // দেরিতে ওঠা কল: নিয়মিত চেকে বাদ পড়ে, ১ ঘণ্টা পরের দেখায় ধরা পড়ে
+  db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
   mock.rows.push(call('01770000001', 'MISSED CALL', 25));
   await engineMod.startPoll(siteId).promise;
   ok(!db.prepare("SELECT 1 FROM calls WHERE caller = '01770000001'").get(), 'mConnex-এ দেরিতে ওঠা ২৫ মিনিট আগের কল সাধারণ চেকে আসেনি');
-  db.prepare('UPDATE sites SET next_sweep_at = ? WHERE id = ?').run(time.minutesAgo(1), siteId);
+  // আগের চেকগুলোর সময় পরে আবার দেখার লাইনে আছে — ধরি সেই সময় এসে গেছে
+  engine.queueRange(siteRow(), time.minutesAgo(30), time.minutesAgo(15), 'recheck');
+  db.prepare("UPDATE fetch_jobs SET verified_min = 0, passes = 1 WHERE site_id = ? AND verified_min < 0").run(siteId);
+  makeDue();
   await engineMod.runSite(siteId, { force: true });
-  ok(!!db.prepare("SELECT 1 FROM calls WHERE caller = '01770000001'").get() && !!lastSms('01770000001'), 'নিরাপত্তা চেকে সেই কল ধরা পড়েছে আর SMS গেছে');
-  const nextSweep = db.prepare('SELECT next_sweep_at FROM sites WHERE id = ?').get(siteId).next_sweep_at;
-  const sweepIn = (time.parse(nextSweep) - Date.now()) / 60000;
-  ok(sweepIn >= 44 && sweepIn <= 76, `পরের নিরাপত্তা চেক ৪৫–৭৫ মিনিটের মধ্যে (${sweepIn.toFixed(0)} মিনিট)`);
+  ok(!!db.prepare("SELECT 1 FROM calls WHERE caller = '01770000001'").get() && !!lastSms('01770000001'), 'পরে আবার দেখার সময় সেই কল ধরা পড়েছে আর SMS গেছে');
+  const js = engine.jobStats(siteId);
+  ok(js.found24h >= 1 && typeof js.waiting === 'number', `সারাংশের জন্য পিছনের চেকের হিসাব পাওয়া যাচ্ছে (শেষ ২৪ ঘণ্টায় ${js.found24h}টি দেরিতে পাওয়া কল)`);
+  db.prepare('DELETE FROM fetch_jobs WHERE site_id = ?').run(siteId);
   db.prepare('UPDATE sites SET overlap_min_minutes = 5, overlap_max_minutes = 5 WHERE id = ?').run(siteId);
 
   console.log('\n৩. কুলডাউন — ৭ দিনের মধ্যে আবার SMS যাবে না');
@@ -645,19 +700,28 @@ async function main() {
   db.prepare('UPDATE sites SET baseline_at = ? WHERE id = ?').run(time.minutesAgo(60), siteId);
   const smsBeforeBf = softSent.length + smsSent.length;
   const vBeforeBf = db.prepare('SELECT COUNT(*) c FROM voice_log').get().c;
-  const bf = backfillMod.start(siteId, dayAgo(6), time.now().slice(0, 10), { pauseMs: [5, 10] });
-  ok(bf.started && bf.to === dayAgo(1), `আজকের দিন বাদ দিয়ে গতকাল পর্যন্ত আনছে (${bf.from} → ${bf.to}, ${bf.days} দিন)`);
-  ok(backfillMod.start(siteId, dayAgo(3), dayAgo(2)).error, 'একসাথে দুবার চালানো যায় না');
-  while (backfillMod.status(siteId).running) await new Promise((r) => setTimeout(r, 50));
+  const bf = backfillMod.start(siteId, dayAgo(6), time.now().slice(0, 10));
+  ok(bf.started && bf.to === dayAgo(1) && bf.parts === 6 * 24, `আজকের দিন বাদ দিয়ে গতকাল পর্যন্ত, ১ ঘণ্টার ${bf.parts}টি ছোট অংশে লাইনে (${bf.from} → ${bf.to})`);
+  backfillMod.start(siteId, dayAgo(3), dayAgo(2));
+  ok(backfillMod.status(siteId).pending === 6 * 24, 'একই দিন আবার দিলেও একই অংশ দুবার লাইনে ওঠে না');
+  // নতুন কলের কাজ আগে, পুরনো কল আনা তার পরে
+  engine.queueRange(db.prepare('SELECT * FROM sites WHERE id = ?').get(siteId), time.minutesAgo(40), time.minutesAgo(25), 'gap');
+  const firstJob = engine.startJob(siteId, { ignoreGap: true });
+  await firstJob.promise;
+  ok(db.prepare("SELECT COUNT(*) c FROM fetch_jobs WHERE site_id = ? AND kind = 'archive' AND passes > 0").get(siteId).c === 0 && db.prepare("SELECT passes FROM fetch_jobs WHERE site_id = ? AND kind = 'gap'").get(siteId).passes === 1, 'নতুন সময়ের ফাঁক আগে আনা হয়, পুরনো কল আনা তার পরে');
+  db.prepare("DELETE FROM fetch_jobs WHERE site_id = ? AND kind = 'gap'").run(siteId);
+  await engine.drainJobs(siteId);
   const bst = backfillMod.status(siteId);
-  ok(bst.doneDays === bst.totalDays && bst.added === 10 && !bst.errors.length, `সব দিন শেষ, ১০টি পুরনো কল জমা হয়েছে (${bst.added})`);
+  ok(!bst.running && bst.done === bst.total && bst.added === 10 && !bst.failing, `সব অংশ শেষ, ১০টি পুরনো কল জমা হয়েছে (${bst.added})`);
   ok(db.prepare("SELECT COUNT(*) c FROM calls WHERE caller LIKE '0179%'").get().c === 10, 'পুরনো কলগুলো ডেটাবেসে আছে');
   ok(softSent.length + smsSent.length === smsBeforeBf && db.prepare('SELECT COUNT(*) c FROM voice_log').get().c === vBeforeBf, 'পুরনো কলে কোনো SMS বা ভয়েস কল যায়নি');
   ok(!db.prepare("SELECT 1 FROM sms_log WHERE caller LIKE '0179%'").get() && !db.prepare("SELECT 1 FROM callers WHERE number LIKE '0179%'").get(), 'পুরনো কলারদের SMS লাইনে বা এজেন্ট ভাগে তোলা হয়নি');
-  const again = backfillMod.start(siteId, dayAgo(6), dayAgo(1), { pauseMs: [5, 10] });
-  while (backfillMod.status(siteId).running) await new Promise((r) => setTimeout(r, 50));
-  ok(again.started && backfillMod.status(siteId).added === 0, 'আবার চালালে একই কল দুবার জমা হয় না');
+  const again = backfillMod.start(siteId, dayAgo(6), dayAgo(1));
+  await engine.drainJobs(siteId);
+  ok(again.started && backfillMod.status(siteId).added === 10 && db.prepare("SELECT COUNT(*) c FROM calls WHERE caller LIKE '0179%'").get().c === 10, 'আবার চালালে একই কল দুবার জমা হয় না');
   ok(/পরের কল বট নিয়মিত/.test(backfillMod.start(siteId, time.now().slice(0, 10), time.now().slice(0, 10)).error || ''), 'আজকের কল আনতে দেয় না (বট নিজেই টানছে)');
+  backfillMod.start(siteId, dayAgo(9), dayAgo(8));
+  ok(backfillMod.cancel(siteId) === 48 && !backfillMod.status(siteId).running, 'বাতিল করলে বাকি অংশগুলো লাইন থেকে সরে যায়');
 
   console.log('\n৯গ. Google Sheet ব্যাকআপ');
   const sheetMod = require('../src/sheet');

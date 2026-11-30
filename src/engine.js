@@ -314,60 +314,20 @@ function randomBetween(min, max) {
   return lo + Math.random() * (hi - lo);
 }
 
-// কোন সময় থেকে কল টানবে:
-// - সাধারণ চেক: শেষ সফল চেকের শেষ থেকে এলোমেলো কয়েক মিনিট আগে থেকে (ওভারল্যাপ), যাতে মাঝখানে ফাঁক না থাকে
-// - নিরাপত্তা চেক (মাঝে মাঝে, এলোমেলো সময়ে): পুরো "পিছনে দেখার সময়", যাতে mConnex-এ দেরিতে ওঠা কলও ধরা পড়ে
-// - প্রথমবার বা mConnex অনেকক্ষণ বন্ধ থাকার পরে: শেষ সফল চেক থেকে (সর্বোচ্চ ১২ ঘণ্টা পিছনে)
-// - গভীর চেক (আরও কম, এলোমেলো সময়ে): কয়েক ঘণ্টা পিছন পর্যন্ত, যাতে অনেক দেরিতে ওঠা কলও বাদ না পড়ে
-function pollWindow(site, endDate) {
-  const deepHours = Math.min(24, Math.max(1, Number(site.deep_lookback_hours) || 6));
-  const maxBack = time.addMinutes(endDate, -Math.max(12, deepHours) * 60);
-  const full = time.addMinutes(endDate, -Math.max(30, Number(site.lookback_minutes) || 60));
-  const deep = !!site.last_ok_end && (!site.next_deep_at || site.next_deep_at <= endDate);
-  const sweep = deep || !site.last_ok_end || !site.next_sweep_at || site.next_sweep_at <= endDate;
-  let startDate;
-  if (deep) {
-    startDate = time.addMinutes(endDate, -deepHours * 60);
-  } else if (sweep) {
-    startDate = full;
-    if (site.last_ok_end) {
-      const catchUp = time.addMinutes(site.last_ok_end, -10);
-      if (catchUp < startDate) startDate = catchUp;
-    }
-  } else {
-    const overlap = randomBetween(Number(site.overlap_min_minutes) || 2, Number(site.overlap_max_minutes) || 5);
-    startDate = time.addMinutes(site.last_ok_end, -overlap);
-  }
-  if (startDate < maxBack) startDate = maxBack;
-  return { startDate, sweep, deep };
-}
-
-function scheduleNextPoll(siteId) {
-  const site = getSite(siteId);
-  if (!site) return;
-  const mins = randomBetween(Math.max(1, Number(site.poll_min_minutes) || 5), Math.max(1, Number(site.poll_max_minutes) || 10));
-  db().prepare('UPDATE sites SET next_poll_at = ? WHERE id = ?').run(time.addMinutes(time.now(), mins), siteId);
-}
-
 // ---------- mConnex থেকে কল টানা ----------
-async function pollSite(siteId) {
-  const site = getSite(siteId);
-  if (!site) return;
-  const d = db();
-  const endDate = time.now();
-  const { startDate, sweep, deep } = pollWindow(site, endDate);
-  const rows = await mconnex.fetchCalls(site, startDate, endDate);
-  const windowMin = Math.round((time.parse(endDate) - time.parse(startDate)) / 60000);
-  d.prepare('UPDATE sites SET last_ok_end = ? WHERE id = ?').run(endDate, site.id);
-  if (sweep) {
-    const every = Math.max(15, Number(site.sweep_minutes) || 60);
-    d.prepare('UPDATE sites SET next_sweep_at = ? WHERE id = ?').run(time.addMinutes(endDate, randomBetween(every * 0.75, every * 1.25)), site.id);
-  }
-  if (deep) {
-    const every = Math.max(60, Number(site.deep_sweep_minutes) || 180);
-    d.prepare('UPDATE sites SET next_deep_at = ? WHERE id = ?').run(time.addMinutes(endDate, randomBetween(every * 0.75, every * 1.25)), site.id);
-  }
+// mConnex খুব ধীর (১ ঘণ্টার কল চাইলে ১২–২০ মিনিট লাগে), তাই কখনো বড় সময় একবারে চাওয়া হয় না:
+// ১) নিয়মিত চেক: শেষ চেক থেকে এখন পর্যন্ত, কিন্তু সর্বোচ্চ live_window_max_minutes (ডিফল্ট ২০ মিনিট)।
+//    এর চেয়ে বড় ফাঁক (mConnex বন্ধ ছিল/উত্তর দেয়নি) ছোট ছোট অংশে "পিছনের চেক"-এর লাইনে যায়।
+// ২) পিছনের চেক: আলাদা লাইনে, একটা একটা করে, এলোমেলো বিরতিতে — ফাঁক পূরণ, আর প্রতিটা সময়ের অংশ
+//    পরে আবার দেখা (recheck_minutes, recheck2_hours পরে), যাতে mConnex-এ দেরিতে ওঠা কলও বাদ না পড়ে।
+//    কোনো অংশ ব্যর্থ হলে সেটা লাইনেই থাকে আর পরে আবার চেষ্টা হয় — তাই কোনো সময় বাদ পড়ে না।
 
+const MIN = 60000;
+const minutesBetween = (a, b) => (time.parse(b) - time.parse(a)) / MIN;
+
+// নতুন কলগুলো ডেটাবেসে তোলা আর মিসড/রিসিভড কলের SMS-কল লাইনে দেওয়া
+function ingest(site, rows, { recordOnly = false, endDate = time.now() } = {}) {
+  const d = db();
   const insert = d.prepare(
     `INSERT OR IGNORE INTO calls (site_id, linked_id, call_date, caller, called, status, answered_duration, total_duration, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -393,16 +353,18 @@ async function pollSite(siteId) {
       if (info.changes) fresh.push(r);
     }
     counts.new_calls = fresh.length;
+    if (recordOnly) return;
     fresh.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
     if (!site.baseline_done) {
       // প্রথমবার: আগের কলগুলো শুধু রেকর্ড হবে, পুরনো কলারদের SMS যাবে না
       d.prepare('UPDATE sites SET baseline_done = 1, baseline_at = ? WHERE id = ?').run(endDate, site.id);
+      site.baseline_done = 1;
+      site.baseline_at = endDate;
       dbm.logEvent(site.id, 'info', `প্রথম সিঙ্ক: ${fresh.length}টি পুরনো কল রেকর্ড হলো, এগুলোতে SMS যাবে না`);
       return;
     }
     // পুরনো মিসড কলে SMS নয়: প্রথম সিঙ্কের আগের, বা নির্দিষ্ট মিনিটের বেশি পুরনো কল শুধু রেকর্ড হবে।
-    // (পিছনে দেখার সময় বাড়ালে বা সার্ভার অনেকক্ষণ বন্ধ থাকলে একসাথে শত শত পুরনো কলারের কাছে SMS যাওয়া ঠেকায়)
     const ageCutoff = time.minutesAgo(Number(site.max_missed_age_minutes) || 120);
     const cutoff = site.baseline_at && site.baseline_at > ageCutoff ? site.baseline_at : ageCutoff;
     const unmatched = new Map();
@@ -434,18 +396,227 @@ async function pollSite(siteId) {
       );
     }
     if (counts.old) {
-      dbm.logEvent(site.id, 'info', `${counts.old}টি পুরনো মিসড কল (${cutoff}-এর আগের) শুধু রেকর্ড হলো, এগুলোতে SMS যাবে না`);
+      dbm.logEvent(site.id, 'info', `${counts.old}টি দেরিতে পাওয়া মিসড কল (${cutoff}-এর আগের) শুধু রেকর্ড হলো, এগুলোতে SMS যাবে না`);
     }
   })();
+  return counts;
+}
 
+function countsText(c) {
+  return `${c.new_calls}টি নতুন, ${c.missed}টি নতুন মিসড কল, ${c.queued}টি SMS লাইনে${
+    c.received ? `, ${c.received}টি নতুন রিসিভড কল${c.receivedQueued ? ` (${c.receivedQueued}টি SMS লাইনে)` : ''}` : ''
+  }${c.old ? `, ${c.old}টি পুরনো মিসড কল বাদ` : ''}`;
+}
+
+// কোন কোন সময়ে (সময় শেষের কত মিনিট পরে) একটা অংশ আবার দেখা হবে
+function recheckOffsets(site) {
+  const out = [];
+  const a = Number(site.recheck_minutes);
+  const b = Number(site.recheck2_hours) * 60;
+  if (a > 0) out.push(a);
+  if (b > 0) out.push(b);
+  return out.sort((x, y) => x - y);
+}
+
+// এই অংশটা শেষবার দেখার পরে আবার কবে দেখা দরকার (না লাগলে null)
+function nextCheckAt(site, endAt, checkedAt) {
+  const seen = minutesBetween(endAt, checkedAt);
+  const next = recheckOffsets(site).find((o) => o > seen + 1);
+  return next === undefined ? null : time.addMinutes(endAt, next + randomBetween(0, 4));
+}
+
+// একটা সময়কে ছোট ছোট অংশে ভাগ করে পিছনের চেকের লাইনে দেওয়া
+function queueRange(site, startAt, endAt, kind, { recordOnly = false, sliceMinutes } = {}) {
+  const d = db();
+  const size = Math.max(5, Number(sliceMinutes || site.slice_minutes) || 15);
+  const ins = d.prepare(
+    `INSERT INTO fetch_jobs (site_id, start_at, end_at, kind, record_only, due_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  let n = 0;
+  const now = time.now();
+  d.transaction(() => {
+    for (let a = startAt; a < endAt; ) {
+      let b = time.addMinutes(a, size);
+      if (b > endAt) b = endAt;
+      ins.run(site.id, a, b, kind, recordOnly ? 1 : 0, now, now);
+      n++;
+      a = b;
+    }
+  })();
+  return n;
+}
+
+// নিয়মিত চেক থেকে আনা সময়টা পরে আবার দেখার জন্য লাইনে রাখা
+function queueRecheck(site, startAt, endAt, checkedAt) {
+  const due = nextCheckAt(site, endAt, checkedAt);
+  if (!due) return;
+  db()
+    .prepare(
+      `INSERT INTO fetch_jobs (site_id, start_at, end_at, kind, due_at, verified_min, passes, created_at) VALUES (?, ?, ?, 'recheck', ?, ?, 1, ?)`
+    )
+    .run(site.id, startAt, endAt, due, Math.max(0, Math.round(minutesBetween(endAt, checkedAt))), time.now());
+}
+
+function pollWindow(site, endDate) {
+  const maxWin = Math.min(60, Math.max(5, Number(site.live_window_max_minutes) || 20));
+  const tipStart = time.addMinutes(endDate, -maxWin);
+  if (!site.last_ok_end) return { startDate: tipStart, gap: null };
+  const overlap = randomBetween(Number(site.overlap_min_minutes) || 2, Number(site.overlap_max_minutes) || 5);
+  const from = time.addMinutes(site.last_ok_end, -overlap);
+  // সীমার চেয়ে অল্প (৫ মিনিট পর্যন্ত) বেশি হলে আলাদা ছোট অংশ না বানিয়ে একবারেই চাওয়া হয়
+  if (from >= time.addMinutes(tipStart, -5)) return { startDate: from, gap: null };
+  // বড় ফাঁক: শেষ অংশটুকু এখন, বাকিটা পিছনের চেকে
+  const floor = time.addMinutes(endDate, -Math.max(1, Number(site.backlog_max_hours) || 24) * 60);
+  const gapStart = from < floor ? floor : from;
+  return { startDate: tipStart, gap: gapStart < tipStart ? [gapStart, tipStart] : null, lost: from < floor ? [from, floor] : null };
+}
+
+function scheduleNextPoll(siteId) {
+  const site = getSite(siteId);
+  if (!site) return;
+  const mins = randomBetween(Math.max(1, Number(site.poll_min_minutes) || 5), Math.max(1, Number(site.poll_max_minutes) || 10));
+  db().prepare('UPDATE sites SET next_poll_at = ? WHERE id = ?').run(time.addMinutes(time.now(), mins), siteId);
+}
+
+// নিয়মিত চেক (সবচেয়ে নতুন কল)
+async function pollSite(siteId) {
+  const site = getSite(siteId);
+  if (!site) return;
+  const d = db();
+  const endDate = time.now();
+  const { startDate, gap, lost } = pollWindow(site, endDate);
+  if (gap) {
+    const n = queueRange(site, gap[0], gap[1], 'gap');
+    // ফাঁকটা লাইনে উঠে গেছে — এই চেক ব্যর্থ হলেও আবার একই ফাঁক লাইনে উঠবে না
+    d.prepare('UPDATE sites SET last_ok_end = ? WHERE id = ?').run(gap[1], site.id);
+    dbm.logEvent(site.id, 'info', `${gap[0].slice(5, 16)} থেকে ${gap[1].slice(5, 16)} পর্যন্ত কল আনা বাকি ছিল — ${n}টি ছোট অংশে ভাগ করে পিছনের চেকে দেওয়া হলো`);
+  }
+  if (lost) dbm.logEvent(site.id, 'error', `${lost[0].slice(5, 16)} থেকে ${lost[1].slice(5, 16)} পর্যন্ত সময় "কত ঘণ্টা পিছন পর্যন্ত ফাঁক পূরণ" সীমার বাইরে — দরকার হলে মিসড কল পেজের "পুরনো কল আনা" দিয়ে আনুন`);
+  const rows = await mconnex.fetchCalls(site, startDate, endDate);
+  const windowMin = Math.round(minutesBetween(startDate, endDate));
+  d.prepare('UPDATE sites SET last_ok_end = ? WHERE id = ?').run(endDate, site.id);
+  const counts = ingest(site, rows, { endDate });
+  queueRecheck(site, startDate, endDate, time.now());
   d.prepare('UPDATE sites SET last_poll_at = ?, last_poll_status = ? WHERE id = ?').run(
     time.now(),
-    `ঠিক আছে — ${deep ? 'গভীর চেক, ' : sweep ? 'নিরাপত্তা চেক, ' : ''}শেষ ${windowMin} মিনিটের ${rows.length}টি কল দেখা, ${counts.new_calls}টি নতুন, ${counts.missed}টি নতুন মিসড কল, ${counts.queued}টি SMS লাইনে${
-      counts.received ? `, ${counts.received}টি নতুন রিসিভড কল${counts.receivedQueued ? ` (${counts.receivedQueued}টি SMS লাইনে)` : ''}` : ''
-    }${counts.old ? `, ${counts.old}টি পুরনো মিসড কল বাদ` : ''}`,
+    `ঠিক আছে — শেষ ${windowMin} মিনিটের ${rows.length}টি কল দেখা, ${countsText(counts)}`,
     site.id
   );
   return counts;
+}
+
+// ---------- পিছনের চেক (ফাঁক পূরণ আর আবার দেখা) ----------
+const jobLane = new Map(); // siteId → { since, job }
+const nextJobAt = new Map(); // siteId → ms
+const GIVE_UP_HOURS = 72;
+
+function dueJob(siteId) {
+  // আগে যে অংশ একবারও আনা হয়নি (নতুনটা আগে), তারপর আবার দেখার পালা যেটার আগে এসেছে; পুরনো কল আনা সবার শেষে
+  return db()
+    .prepare(
+      `SELECT * FROM fetch_jobs WHERE site_id = ? AND done = 0 AND due_at <= ?
+       ORDER BY record_only ASC, (verified_min < 0) DESC, CASE WHEN verified_min < 0 THEN end_at END DESC, due_at ASC LIMIT 1`
+    )
+    .get(siteId, time.now());
+}
+
+async function runJob(site, job) {
+  const d = db();
+  const t0 = Date.now();
+  try {
+    // সীমানার কল যেন বাদ না পড়ে — ১ মিনিট আগে থেকে
+    const rows = await mconnex.fetchCalls(site, time.addMinutes(job.start_at, -1), job.end_at);
+    const fresh = getSite(site.id) || site;
+    const counts = ingest(fresh, rows, { recordOnly: !!job.record_only });
+    const checkedAt = time.now();
+    const next = job.record_only ? null : nextCheckAt(fresh, job.end_at, checkedAt);
+    d.prepare(
+      `UPDATE fetch_jobs SET passes = passes + 1, verified_min = ?, tries = 0, rows = ?, new_rows = new_rows + ?, last_error = NULL,
+       seconds = ?, due_at = COALESCE(?, due_at), done = ?, updated_at = ? WHERE id = ?`
+    ).run(Math.max(0, Math.round(minutesBetween(job.end_at, checkedAt))), rows.length, counts.new_calls, Math.round((Date.now() - t0) / 1000), next, next ? 0 : 1, checkedAt, job.id);
+    if (counts.new_calls) {
+      dbm.logEvent(site.id, 'info', `পিছনের চেক (${job.start_at.slice(5, 16)}–${job.end_at.slice(11, 16)}): ${counts.new_calls}টি বাদ পড়া/দেরিতে ওঠা কল পাওয়া গেল — ${countsText(counts)}`);
+    }
+    return { ok: true, counts };
+  } catch (e) {
+    const tries = job.tries + 1;
+    const giveUp = tries >= 5 && job.end_at < time.addMinutes(time.now(), -GIVE_UP_HOURS * 60);
+    const wait = Math.min(60, 2 ** tries) * randomBetween(0.75, 1.25);
+    d.prepare('UPDATE fetch_jobs SET tries = ?, last_error = ?, seconds = ?, due_at = ?, done = ?, gave_up = ?, updated_at = ? WHERE id = ?').run(
+      tries,
+      e.message.slice(0, 300),
+      Math.round((Date.now() - t0) / 1000),
+      time.addMinutes(time.now(), wait),
+      giveUp ? 1 : 0,
+      giveUp ? 1 : 0,
+      time.now(),
+      job.id
+    );
+    if (tries === 1 || tries % 5 === 0 || giveUp) {
+      dbm.logEvent(site.id, 'error', `পিছনের চেক (${job.start_at.slice(5, 16)}–${job.end_at.slice(11, 16)}) ${giveUp ? 'বাদ দেওয়া হলো, ৩ দিনে আনা যায়নি' : `ব্যর্থ (${tries} বার), পরে আবার চেষ্টা হবে`}: ${e.message}`);
+    }
+    return { ok: false, error: e.message };
+  }
+}
+
+// পিছনের চেকের পরের অংশটা ব্যাকগ্রাউন্ডে শুরু করা (একটা সাইটে একসাথে একটাই)
+function startJob(siteId, { ignoreGap = false } = {}) {
+  if (jobLane.has(siteId)) return { busy: true };
+  if (!ignoreGap && (nextJobAt.get(siteId) || 0) > Date.now()) return { wait: true };
+  const site = getSite(siteId);
+  const job = site && dueJob(siteId);
+  if (!job) return { none: true };
+  jobLane.set(siteId, { since: Date.now(), job });
+  const promise = runJob(site, job).finally(() => {
+    jobLane.delete(siteId);
+    // প্রতিটা অংশের মাঝে এলোমেলো ২০–৯০ সেকেন্ড বিরতি
+    nextJobAt.set(siteId, Date.now() + randomBetween(20, 90) * 1000);
+  });
+  return { started: true, promise };
+}
+
+// লাইনে যা এখনই করার, সব শেষ করা (টেস্ট/স্ক্রিপ্টের জন্য)
+async function drainJobs(siteId, max = 500) {
+  let n = 0;
+  while (n < max) {
+    const r = startJob(siteId, { ignoreGap: true });
+    if (!r.started) break;
+    await r.promise;
+    n++;
+  }
+  return n;
+}
+
+function jobStats(siteId) {
+  const d = db();
+  const now = time.now();
+  const one = (sql, ...p) => d.prepare(sql).get(siteId, ...p);
+  return {
+    dueNow: one('SELECT COUNT(*) c FROM fetch_jobs WHERE site_id = ? AND done = 0 AND record_only = 0 AND due_at <= ?', now).c,
+    neverFetched: one('SELECT COUNT(*) c, MIN(start_at) oldest FROM fetch_jobs WHERE site_id = ? AND done = 0 AND record_only = 0 AND verified_min < 0'),
+    waiting: one('SELECT COUNT(*) c FROM fetch_jobs WHERE site_id = ? AND done = 0 AND record_only = 0 AND due_at > ?', now).c,
+    failing: one('SELECT COUNT(*) c FROM fetch_jobs WHERE site_id = ? AND done = 0 AND tries > 0').c,
+    gaveUp: one('SELECT COUNT(*) c FROM fetch_jobs WHERE site_id = ? AND gave_up = 1 AND end_at >= ?', time.addMinutes(now, -7 * 24 * 60)).c,
+    found24h: one('SELECT COALESCE(SUM(new_rows), 0) c FROM fetch_jobs WHERE site_id = ? AND record_only = 0 AND updated_at >= ?', time.addMinutes(now, -24 * 60)).c,
+    avgSeconds: one('SELECT ROUND(AVG(seconds)) c FROM (SELECT seconds FROM fetch_jobs WHERE site_id = ? AND seconds IS NOT NULL AND tries = 0 ORDER BY updated_at DESC LIMIT 20)').c,
+    running: jobLane.has(siteId) ? jobLane.get(siteId) : null,
+  };
+}
+
+// mConnex-এ কল কত দেরিতে পাওয়া যাচ্ছে (শেষ ২৪ ঘণ্টা): কলের সময় থেকে আমাদের ডেটাবেসে ওঠা পর্যন্ত
+function arrivalDelay(siteId) {
+  const site = getSite(siteId);
+  const since = time.addMinutes(time.now(), -24 * 60);
+  const from = site && site.baseline_at && site.baseline_at > since ? site.baseline_at : since;
+  const mins = db()
+    .prepare('SELECT call_date, created_at FROM calls WHERE site_id = ? AND call_date >= ? AND created_at >= call_date')
+    .all(siteId, from)
+    .map((r) => minutesBetween(r.call_date, r.created_at))
+    .filter((m) => m >= 0 && m < 7 * 24 * 60)
+    .sort((a, b) => a - b);
+  if (mins.length < 5) return null;
+  const at = (q) => Math.round(mins[Math.min(mins.length - 1, Math.floor(q * mins.length))]);
+  return { n: mins.length, p50: at(0.5), p90: at(0.9), max: Math.round(mins[mins.length - 1]) };
 }
 
 // ---------- লাইনের SMS পাঠানো ----------
@@ -607,8 +778,9 @@ async function runSite(siteId, { force = false } = {}) {
     if (p.busy) return { busy: true };
     poll = await p.promise;
   }
+  const jobs = await drainJobs(siteId);
   const queue = await sendQueue(siteId);
-  return { poll, queue };
+  return { poll, jobs, queue };
 }
 
 let timer = null;
@@ -618,6 +790,7 @@ function start(intervalMs = 30000) {
     for (const s of sites) {
       try {
         if (pollDue(s)) startPoll(s.id); // অপেক্ষা করে না
+        startJob(s.id); // পিছনের চেক — আলাদা লাইনে, অপেক্ষা করে না
         await sendQueue(s.id);
       } catch (e) {
         dbm.logEvent(s.id, 'error', `অপ্রত্যাশিত ত্রুটি: ${e.message}`);
@@ -638,6 +811,12 @@ module.exports = {
   runSite,
   startPoll,
   pollStatus,
+  startJob,
+  drainJobs,
+  jobStats,
+  arrivalDelay,
+  queueRange,
+  ingest,
   sendQueue,
   pollSite,
   processQueue,

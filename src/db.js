@@ -20,13 +20,14 @@ const SITE_SETTINGS = [
   { key: 'poll_max_minutes', label: 'কল চেকের বিরতি — সর্বোচ্চ (মিনিট)', type: 'int', def: 10, min: 1, max: 120, help: 'প্রতিবার এই দুইয়ের মাঝের একটা এলোমেলো সময় (সেকেন্ডসহ) পরে চেক হবে, যাতে কোনো নির্দিষ্ট ছন্দ না থাকে' },
   { key: 'overlap_min_minutes', label: 'আগের চেকের সাথে ওভারল্যাপ — সর্বনিম্ন (মিনিট)', type: 'int', def: 2, min: 0, max: 60 },
   { key: 'overlap_max_minutes', label: 'আগের চেকের সাথে ওভারল্যাপ — সর্বোচ্চ (মিনিট)', type: 'int', def: 5, min: 0, max: 60, help: 'প্রতিবার আগের চেক যেখানে শেষ হয়েছিল, তার এলোমেলো কয়েক মিনিট আগে থেকে টানবে — যেমন ৬ মিনিট পরে চেক হলে ৮–১১ মিনিট পিছনের কল। একই কল দুবার ধরা হয় না' },
-  { key: 'sweep_minutes', label: 'নিরাপত্তা চেক — প্রায় কত মিনিটে একবার', type: 'int', def: 60, min: 15, max: 720, help: 'এই সময়ের আশেপাশে (±২৫%, এলোমেলো) একবার পুরো "পিছনে দেখার সময়" টেনে দেখবে, যাতে mConnex-এ দেরিতে ওঠা কলও বাদ না পড়ে' },
-  { key: 'lookback_minutes', label: 'নিরাপত্তা চেকে কত মিনিট পিছনের কল দেখবে', type: 'int', def: 60, min: 30, max: 1440, help: 'অন্তত ৬০ রাখুন। প্রথমবার আর প্রতিটা নিরাপত্তা চেকে এতটা পিছনে দেখে' },
-  { key: 'deep_sweep_minutes', label: 'গভীর চেক — প্রায় কত মিনিটে একবার', type: 'int', def: 180, min: 60, max: 1440, help: 'mConnex-এ অনেক দেরিতে ওঠা কল ধরতে মাঝে মাঝে (±২৫%, এলোমেলো) অনেক পিছন পর্যন্ত দেখে' },
-  { key: 'deep_lookback_hours', label: 'গভীর চেকে কত ঘণ্টা পিছনের কল দেখবে', type: 'int', def: 6, min: 1, max: 24, help: 'দেরিতে পাওয়া মিসড কল "সর্বোচ্চ কত মিনিট পুরনো মিসড কলে SMS" সীমার চেয়ে পুরনো হলে শুধু রেকর্ড হয়, SMS যায় না' },
-  { key: 'page_limit', label: 'প্রতি পেজে কতটা কল আনবে', type: 'int', def: 100, min: 10, max: 500, help: '১০০ রাখুন — এক ঘণ্টার সব কল সাধারণত এক পেজেই চলে আসে। খুব বড় সংখ্যা দিলে mConnex ঠিকমতো উত্তর নাও দিতে পারে' },
-  { key: 'request_timeout_minutes', label: 'mConnex-এর উত্তরের জন্য সর্বোচ্চ অপেক্ষা (মিনিট)', type: 'int', def: 10, min: 1, max: 30, help: 'এর মধ্যে উত্তর না এলে এবারের চেক বাদ দিয়ে পরের বার আবার চেষ্টা করবে' },
-  { key: 'max_missed_age_minutes', label: 'কত মিনিটের পুরনো মিসড কল পর্যন্ত SMS যাবে', type: 'int', def: 120, min: 10, max: 1440, help: 'এর চেয়ে পুরনো মিসড কল শুধু রেকর্ড হবে, SMS যাবে না — পিছনে দেখার সময় বাড়ালে বা সার্ভার বন্ধ থাকার পরে একসাথে পুরনো কলারদের SMS যাওয়া ঠেকায়' },
+  { key: 'live_window_max_minutes', label: 'নিয়মিত চেকে সর্বোচ্চ কত মিনিটের কল একবারে চাইবে', type: 'int', def: 20, min: 5, max: 60, help: 'mConnex খুব ধীর — বড় সময় চাইলে উত্তর আসতেই অনেক দেরি হয়। এর চেয়ে বড় ফাঁক (যেমন mConnex বন্ধ ছিল) ছোট ছোট অংশে ভাগ হয়ে পিছনের চেকে আলাদা করে আসে' },
+  { key: 'slice_minutes', label: 'পিছনের চেকে প্রতিটা অংশ কত মিনিটের', type: 'int', def: 15, min: 5, max: 60, help: 'ছোট অংশ = প্রতিটা অনুরোধ তাড়াতাড়ি শেষ হয়, আটকে যায় না' },
+  { key: 'recheck_minutes', label: 'দেরিতে ওঠা কল ধরতে প্রথমবার আবার দেখবে (সময় শেষের কত মিনিট পরে)', type: 'int', def: 60, min: 0, max: 720, help: 'mConnex-এ কল অনেক সময় দেরিতে ওঠে। প্রতিটা সময়ের অংশ এত মিনিট পরে আরেকবার দেখা হয়। ০ দিলে বন্ধ' },
+  { key: 'recheck2_hours', label: 'দ্বিতীয়বার আবার দেখবে (কত ঘণ্টা পরে)', type: 'int', def: 6, min: 0, max: 48, help: 'অনেক দেরিতে ওঠা কলের জন্য শেষবার দেখা। ০ দিলে বন্ধ। পিছনের চেকের লাইন খুব লম্বা হয়ে গেলে ০ করে দিন' },
+  { key: 'backlog_max_hours', label: 'mConnex বন্ধ থাকলে ফিরে এসে কত ঘণ্টা পিছন পর্যন্ত ফাঁক পূরণ করবে', type: 'int', def: 24, min: 1, max: 168 },
+  { key: 'page_limit', label: 'প্রতি পেজে কতটা কল আনবে', type: 'int', def: 100, min: 10, max: 500, help: '১০০ রাখুন। mConnex অনেক সময় চাওয়ার চেয়ে কম দেয় — তখন সিস্টেম নিজেই পরের পেজগুলো আনে' },
+  { key: 'request_timeout_minutes', label: 'mConnex-এর উত্তরের জন্য সর্বোচ্চ অপেক্ষা (মিনিট)', type: 'int', def: 20, min: 1, max: 60, help: 'এর মধ্যে উত্তর না এলে এবারের চেষ্টা বাদ — নিয়মিত চেকের সেই সময়টা আর পিছনের চেকের অংশটা লাইনে থেকে যায়, পরে আবার আনা হয়' },
+  { key: 'max_missed_age_minutes', label: 'কত মিনিটের পুরনো মিসড কল পর্যন্ত SMS যাবে', type: 'int', def: 120, min: 10, max: 1440, help: 'এর চেয়ে পুরনো মিসড কল শুধু রেকর্ড হবে, SMS যাবে না — mConnex-এ দেরিতে ওঠা বা বন্ধ থাকার সময়ের কল পরে পাওয়া গেলে এই সীমার ভেতরে হলে SMS যায়, বাইরে হলে শুধু রেকর্ড হয়' },
   { key: 'sms_delay_minutes', label: 'মিসড কলের কত মিনিট পরে SMS যাবে', type: 'int', def: 5, min: 0, max: 240, help: 'এর মধ্যে কলার আবার কল করে কথা বললে SMS যাবে না' },
   { key: 'skip_if_answered', label: 'পরে কল রিসিভ হলে SMS বাদ দেবে', type: 'bool', def: 1 },
   { key: 'cooldown_days', label: 'একই নাম্বারে আবার SMS যাওয়ার আগে কত দিন অপেক্ষা', type: 'int', def: 7, min: 0, max: 365, help: '০ দিলে প্রতিবার মিসড কলে SMS যাবে (সুপারিশ করা হয় না)' },
@@ -175,6 +176,28 @@ function init(dbPath) {
     );
     CREATE INDEX IF NOT EXISTS idx_voice_status ON voice_log(site_id, status, due_at);
     CREATE INDEX IF NOT EXISTS idx_voice_caller ON voice_log(site_id, caller);
+    -- mConnex থেকে কোন সময়ের কল আনা বাকি/আবার দেখা বাকি — ছোট ছোট অংশে
+    CREATE TABLE IF NOT EXISTS fetch_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      site_id INTEGER NOT NULL,
+      start_at TEXT NOT NULL,
+      end_at TEXT NOT NULL,
+      kind TEXT NOT NULL,              -- gap (ফাঁক), recheck (আবার দেখা), archive (পুরনো কল আনা)
+      record_only INTEGER NOT NULL DEFAULT 0,
+      due_at TEXT NOT NULL,
+      verified_min INTEGER NOT NULL DEFAULT -1, -- শেষবার সময় শেষের কত মিনিট পরে দেখা হয়েছে (-1 = একবারও না)
+      passes INTEGER NOT NULL DEFAULT 0,
+      tries INTEGER NOT NULL DEFAULT 0,
+      rows INTEGER,
+      new_rows INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      seconds INTEGER,
+      done INTEGER NOT NULL DEFAULT 0,
+      gave_up INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_jobs_due ON fetch_jobs(site_id, done, due_at);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       site_id INTEGER,
@@ -186,6 +209,8 @@ function init(dbPath) {
 
   // পুরনো ডেটাবেসে নতুন সেটিংস কলাম যোগ হলে নিজে থেকে বসিয়ে দেয়
   const existing = new Set(db.prepare('PRAGMA table_info(sites)').all().map((c) => c.name));
+  // পুরনো সংস্করণ থেকে হালনাগাদ: mConnex ধীর বলে অপেক্ষার সময় ১০ মিনিট (আগের ডিফল্ট) থাকলে ২০ করা হয় — একবারই
+  const upgradeTimeout = existing.has('request_timeout_minutes') && !existing.has('live_window_max_minutes');
   for (const s of SITE_SETTINGS) {
     if (existing.has(s.key)) continue;
     const def = s.type === 'int' || s.type === 'bool' ? Number(s.def) : `'${String(s.def).replace(/'/g, "''")}'`;
@@ -204,6 +229,7 @@ function init(dbPath) {
     const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     if (!cols.has('kind')) db.exec(`ALTER TABLE ${table} ADD COLUMN kind TEXT NOT NULL DEFAULT 'missed'`);
   }
+  if (upgradeTimeout) db.exec('UPDATE sites SET request_timeout_minutes = 20 WHERE request_timeout_minutes <= 10');
   const voiceCols = new Set(db.prepare('PRAGMA table_info(voice_log)').all().map((c) => c.name));
   if (!voiceCols.has('cost')) db.exec('ALTER TABLE voice_log ADD COLUMN cost TEXT');
   if (!voiceCols.has('bill_duration')) db.exec('ALTER TABLE voice_log ADD COLUMN bill_duration INTEGER');
@@ -260,6 +286,7 @@ function logEvent(siteId, level, message) {
     .run(siteId, level, String(message).slice(0, 1000), time.now());
   // পুরনো ইভেন্ট ছেঁটে ফেলা, যাতে ডেটাবেস বড় না হয়
   get().prepare('DELETE FROM events WHERE id <= (SELECT MAX(id) - 2000 FROM events)').run();
+  get().prepare('DELETE FROM fetch_jobs WHERE done = 1 AND end_at < ?').run(time.addMinutes(time.now(), -14 * 24 * 60));
 }
 
 module.exports = { init, get, logEvent, backupIfDue, SITE_SETTINGS, DEFAULT_TEMPLATE, DEFAULT_RECEIVED_TEMPLATE };
