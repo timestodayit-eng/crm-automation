@@ -48,6 +48,9 @@ const SITE_SETTINGS = [
   { key: 'sheet_enabled', label: 'Google Sheet-এ ব্যাকআপ চালু', type: 'bool', def: 0, help: 'চালু থাকলে সব কল, SMS আর ভয়েস কলের তথ্য প্রায় ৫ মিনিট পর পর Google Sheet-এ কপি হবে' },
   { key: 'sheet_webhook_url', label: 'Google Sheet স্ক্রিপ্টের Web App URL', type: 'url', def: '', help: 'Sheet-এ স্ক্রিপ্ট বসিয়ে Deploy করলে যে https://script.google.com/macros/s/.../exec লিংক পাবেন — উপরের "সেটআপ গাইড ও স্ক্রিপ্ট খুলুন" বোতামে ধাপগুলো আছে' },
   { key: 'sheet_secret', label: 'Google Sheet গোপন কোড', type: 'secret', def: '', help: 'স্ক্রিপ্টের SECRET-এ যা লিখেছেন, হুবহু সেটাই' },
+  { key: 'api_enabled', label: 'অন্য CRM-এর জন্য API চালু', type: 'bool', def: 0, help: 'চালু থাকলে API Key দিয়ে অন্য সফটওয়্যার এই সাইটের কল, SMS আর ভয়েস কলের তথ্য নিতে পারবে' },
+  { key: 'api_key', label: 'API Key', type: 'secret', def: '', help: 'কমপক্ষে ২০ অক্ষর। "API গাইড" পেজের বোতাম দিয়ে নিরাপদ Key বানানো যায়। Key যার কাছে থাকবে সে এই সাইটের সব কলারের নাম্বার দেখতে পারবে' },
+  { key: 'push_url', label: 'CRM-এর ঠিকানা (Webhook URL) — নতুন তথ্য এলেই এখানে পাঠাবে', type: 'url', def: '', help: 'খালি রাখলে কিছু পাঠাবে না; CRM নিজে API ডেকে নেবে। দিলে নতুন বা বদলানো সারি প্রায় ১০ সেকেন্ডের মধ্যে এই ঠিকানায় POST হবে' },
   { key: 'sms_template', label: 'SMS-এর লেখা', type: 'textarea', def: DEFAULT_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {agent_whatsapp} {site_name} {hotline} {caller} — এজেন্টের WhatsApp দেওয়া না থাকলে {agent_whatsapp}-এ তাঁর ফোন নাম্বার বসে' },
   { key: 'received_sms_enabled', label: 'রিসিভড কলের পরে গ্রাহককে SMS', type: 'bool', def: 0, help: 'যে অফিসার কল ধরেছেন, গ্রাহককে তাঁর নাম, ফোন আর WhatsApp পাঠানো হবে। এজন্য এজেন্ট তালিকায় প্রত্যেক অফিসারের "mConnex লাইন" দেওয়া থাকতে হবে' },
   { key: 'received_sms_template', label: 'রিসিভড কলের SMS-এর লেখা', type: 'textarea', def: DEFAULT_RECEIVED_TEMPLATE, help: 'ব্যবহার করা যাবে: {agent_name} {agent_number} {agent_whatsapp} {site_name} {hotline} {caller}' },
@@ -220,6 +223,12 @@ function init(dbPath) {
     db.exec(`ALTER TABLE sites ADD COLUMN ${s.key} ${type} NOT NULL DEFAULT ${def}`);
   }
   if (!existing.has('baseline_at')) db.exec('ALTER TABLE sites ADD COLUMN baseline_at TEXT');
+  for (const col of ['push_calls_cursor', 'push_sms_cursor', 'push_voice_cursor']) {
+    if (!existing.has(col)) db.exec(`ALTER TABLE sites ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
+  }
+  for (const col of ['push_last_at', 'push_last_status']) {
+    if (!existing.has(col)) db.exec(`ALTER TABLE sites ADD COLUMN ${col} TEXT`);
+  }
   for (const col of ['last_ok_end', 'next_poll_at', 'next_sweep_at', 'next_deep_at', 'sheet_sms_cursor', 'sheet_voice_cursor', 'sheet_last_sync', 'sheet_last_status']) {
     if (!existing.has(col)) db.exec(`ALTER TABLE sites ADD COLUMN ${col} TEXT`);
   }

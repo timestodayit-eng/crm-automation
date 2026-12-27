@@ -10,6 +10,7 @@ const mconnex = require('./mconnex');
 const sms = require('./sms');
 const voice = require('./voice');
 const backfill = require('./backfill');
+const api = require('./api');
 const sheet = require('./sheet');
 const fs = require('fs');
 const multer = require('multer');
@@ -22,6 +23,8 @@ function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // অন্য CRM-এর জন্য API — লগইন লাগে না, API Key লাগে
+  app.use('/api/v1', api.router());
   app.use(express.urlencoded({ extended: false, limit: '200kb' }));
   app.use(
     session({
@@ -217,6 +220,11 @@ ${s.sheet_webhook_url ? `<p class="help">এখনো পাঠানো বা�
 <div class="row"><form method="post" action="/sites/${s.id}/sheet-test"><button class="btn ghost">সংযোগ টেস্ট</button></form>
 <form method="post" action="/sites/${s.id}/sheet-sync"><button class="btn ghost">এখনই সিঙ্ক করুন</button></form>
 <a class="btn ghost" href="/sites/${s.id}/sheet-guide">সেটআপ গাইড</a></div></div>
+<div class="card"><h2>অন্য CRM-এ ডেটা ${s.api_enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}</h2>
+<p class="help">API Key দিয়ে অন্য CRM এই সাইটের কল, SMS আর ভয়েস কলের তথ্য নিতে পারে; ঠিকানা দিলে নতুন তথ্য এলেই প্রায় ১০ সেকেন্ডের মধ্যে সেখানে পাঠানো হয়।</p>
+${s.push_url && s.push_last_at ? `<p>শেষ পাঠানো: <b>${esc(s.push_last_at)}</b><br><span class="${String(s.push_last_status).startsWith('ত্রুটি') ? '' : 'muted'}" style="${String(s.push_last_status).startsWith('ত্রুটি') ? 'color:var(--red)' : ''}">${esc(s.push_last_status)}</span></p>` : ''}
+${s.push_url ? `<p class="help">এখনো পাঠানো বাকি: <b>${api.pushPending(s.id)}</b>টি সারি</p>` : ''}
+<a class="btn ghost" href="/sites/${s.id}/api-guide">API গাইড ও Key</a></div>
 <div class="card"><h2>সাম্প্রতিক SMS</h2>${smsTable(recent)}<p><a href="/sites/${s.id}/sms">সব দেখুন →</a></p></div>`;
     render(req, res, s.name, body);
   });
@@ -384,6 +392,102 @@ ${callers ? `<div class="card"><h2>Caller ID (কোন নাম্বার �
     flash(req, 'ok', 'শুরু থেকে সব ডেটা আবার Sheet-এ পাঠানো হবে (যা আগে থেকে আছে, সেগুলো দুবার উঠবে না)');
     back(req, res, '/sheet-guide');
   });
+  // ---------- অন্য CRM-এর জন্য API ----------
+  app.post('/sites/:id/api-key', loadSite, (req, res) => {
+    const key = api.newKey();
+    db.prepare('UPDATE sites SET api_key = ?, api_enabled = 1 WHERE id = ?').run(key, req.site.id);
+    dbm.logEvent(req.site.id, 'info', 'নতুন API Key বানানো হয়েছে (আগের Key আর কাজ করবে না)');
+    req.session.newApiKey = { site: req.site.id, key };
+    flash(req, 'ok', 'নতুন API Key তৈরি হয়েছে আর API চালু হয়েছে। Key-টা এখনই কপি করে রাখুন — পরে আর দেখানো হবে না।');
+    back(req, res, '/api-guide');
+  });
+  app.post('/sites/:id/api-push-test', loadSite, async (req, res) => {
+    if (!req.site.push_url) flash(req, 'err', 'সেটিংসে CRM-এর ঠিকানা (Webhook URL) দেওয়া নেই');
+    else if (!req.site.api_key) flash(req, 'err', 'আগে API Key বানান');
+    else {
+      const r = await api.pushSite(req.site.id, { test: true });
+      if (r.busy) flash(req, 'ok', 'পাঠানো আগে থেকেই চলছে');
+      else if (r.error) flash(req, 'err', `CRM-এ পাঠানো যায়নি: ${r.error}`);
+      else flash(req, 'ok', `CRM উত্তর দিয়েছে — ${r.sent.calls}টি কল, ${r.sent.sms}টি SMS, ${r.sent.voice}টি ভয়েস কলের সারি পাঠানো হয়েছে`);
+    }
+    back(req, res, '/api-guide');
+  });
+  app.post('/sites/:id/api-push-reset', loadSite, (req, res) => {
+    api.resetPush(req.site.id);
+    flash(req, 'ok', 'শুরু থেকে সব ডেটা আবার CRM-এ পাঠানো হবে (প্রতিটা সারির id একই থাকে, তাই CRM-এ দুবার ওঠার কথা না)');
+    back(req, res, '/api-guide');
+  });
+  app.get('/sites/:id/api-guide', loadSite, (req, res) => {
+    const s = req.site;
+    const base = `${req.protocol}://${req.get('host')}/api/v1`;
+    const fresh = req.session.newApiKey && req.session.newApiKey.site === s.id ? req.session.newApiKey.key : null;
+    delete req.session.newApiKey;
+    const doc = `১) সব ডাকে এই হেডার দিতে হবে:
+   Authorization: Bearer <API Key>
+
+২) নতুন বা বদলানো কল নেওয়া (CRM প্রতি ১০–৩০ সেকেন্ডে ডাকবে):
+   GET ${base}/calls?after=0&limit=200
+   উত্তর:
+   {
+     "ok": true, "type": "calls",
+     "rows": [
+       { "id": "1796015481.124584", "date": "2026-11-30 11:11:21", "caller": "017XXXXXXXX",
+         "called": "01969918811", "status": "missed",          ← missed | answered | other
+         "total_seconds": 7, "talk_seconds": 0,
+         "officer": { "name": "…", "number": "019…", "whatsapp": "019…" },   ← না থাকলে null
+         "received_at": "2026-11-30 11:20:02" }
+     ],
+     "next": 5321,      ← পরের ডাকে after=5321 দিন
+     "more": false      ← true হলে সাথে সাথে আবার ডাকুন
+   }
+   - "id" দিয়ে CRM-এ সারি চিনুন: একই id আবার এলে নতুন সারি না বানিয়ে আগেরটা হালনাগাদ করুন।
+     (mConnex চলমান কলকে আগে missed দেখায়, পরে answered করে — তখন একই id আবার আসে।)
+   - একদিনের কল: GET ${base}/calls?date=2026-11-30&after=0
+
+৩) SMS আর ভয়েস কলের লগ (একই নিয়ম, after/next দিয়ে):
+   GET ${base}/sms?after=0
+   GET ${base}/voice?after=0
+   SMS-এর status: queued | sent | dry_run | failed | skipped
+   ভয়েসের status: queued | called | dry_run | failed | skipped; result: completed | no_answer | busy | failed
+
+৪) একজন কলারের সব তথ্য (অফিসার, কল, SMS, ভয়েস কল):
+   GET ${base}/callers/017XXXXXXXX
+
+৫) অফিসারদের তালিকা:
+   GET ${base}/officers
+
+পরীক্ষা করতে (টার্মিনালে):
+   curl -H "Authorization: Bearer <API Key>" "${base}/calls?after=0&limit=5"
+
+--- Webhook (নিজে থেকে পাঠানো) ---
+সেটিংসে "CRM-এর ঠিকানা" দিলে নতুন বা বদলানো সারি প্রায় ১০ সেকেন্ডের মধ্যে সেই ঠিকানায় POST হয়:
+   POST <আপনার ঠিকানা>
+   Authorization: Bearer <API Key>          ← এটা মিলিয়ে নিশ্চিত হোন অনুরোধটা এই সিস্টেম থেকেই এসেছে
+   Content-Type: application/json
+   { "site": "${s.name}", "type": "calls", "rows": [ …উপরের মতো সারি… ], "next": 5321, "sent_at": "…" }
+   type হতে পারে: calls | sms | voice | ping (ping = সংযোগ পরীক্ষা, rows খালি)
+CRM-কে ৩০ সেকেন্ডের মধ্যে HTTP 200–299 উত্তর দিতে হবে। অন্য কিছু দিলে বা উত্তর না দিলে সেই সারিগুলো জমা থাকে আর পরে আবার পাঠানো হয় —
+তাই একই সারি দুবার আসতে পারে; "id" দিয়ে মিলিয়ে নিন। সময়গুলো বাংলাদেশ সময় (UTC+6)।`;
+    render(
+      req,
+      res,
+      'API গাইড',
+      `${siteTabs(s, '/settings')}
+<div class="card"><h2>অন্য CRM-এর জন্য API ${s.api_enabled ? '<span class="pill green">চালু</span>' : '<span class="pill gray">বন্ধ</span>'}</h2>
+${fresh ? `<div class="flash ok"><b>আপনার নতুন API Key</b> (এখনই কপি করুন, পরে আর দেখানো হবে না):<br><code style="font-size:15px;word-break:break-all">${esc(fresh)}</code></div>` : ''}
+<p>API-র ঠিকানা: <code>${esc(base)}</code><br>API Key: <b>${s.api_key ? `রাখা আছে (শেষ ৪ অক্ষর …${esc(String(s.api_key).slice(-4))})` : 'এখনো বানানো হয়নি'}</b><br>
+Webhook ঠিকানা: <b>${s.push_url ? esc(s.push_url) : 'দেওয়া নেই — CRM নিজে API ডেকে নেবে'}</b></p>
+<p class="help">API Key যার কাছে থাকবে সে এই সাইটের সব কলারের নাম্বার দেখতে পারবে। শুধু CRM-এর ডেভেলপারকে দিন; চ্যাট বা স্ক্রিনশটে দেবেন না। সন্দেহ হলে নতুন Key বানান — পুরনোটা সাথে সাথে বন্ধ হয়ে যায়।</p>
+<div class="row">
+<form method="post" action="/sites/${s.id}/api-key" onsubmit="return confirm('${s.api_key ? 'নতুন Key বানালে পুরনো Key আর কাজ করবে না — CRM-এ নতুনটা বসাতে হবে। বানাবেন?' : 'API Key বানিয়ে API চালু করবেন?'}')"><button class="btn">${s.api_key ? 'নতুন API Key বানান' : 'API Key বানান'}</button></form>
+<form method="post" action="/sites/${s.id}/api-push-test"><button class="btn ghost">Webhook টেস্ট</button></form>
+<form method="post" action="/sites/${s.id}/api-push-reset" onsubmit="return confirm('শুরু থেকে সব ডেটা আবার CRM-এ পাঠাবেন?')"><button class="btn ghost">সব আবার পাঠান</button></form>
+<a class="btn ghost" href="/sites/${s.id}/settings">সেটিংস</a></div></div>
+<div class="card"><h2>CRM-এর ডেভেলপারের জন্য</h2><p class="help">নিচের লেখাটা কপি করে CRM-এর ডেভেলপারকে দিন (API Key আলাদা করে দেবেন)।</p>
+<pre class="code" style="max-height:none;white-space:pre-wrap">${esc(doc)}</pre></div>`
+    );
+  });
+
   app.get('/sites/:id/sheet-guide', loadSite, (req, res) => {
     const s = req.site;
     let code = '';
@@ -906,6 +1010,7 @@ ${rows.map((e) => `<tr><td class="nowrap">${esc(e.created_at)}</td><td>${e.level
       ['SMS-এর লেখা', ['sms_template']],
       ['রিসিভড কল', ['received_sms_enabled', 'received_sms_template', 'received_sms_delay_minutes', 'received_cooldown_days', 'received_voice_enabled', 'received_voice_audio_id', 'received_voice_delay_minutes']],
       ['Google Sheet ব্যাকআপ', ['sheet_enabled', 'sheet_webhook_url', 'sheet_secret']],
+      ['অন্য CRM-এর জন্য API', ['api_enabled', 'api_key', 'push_url']],
       ['ভয়েস কল', ['voice_enabled', 'voice_api_url', 'voice_api_token', 'voice_caller_id', 'voice_audio_id', 'voice_delay_minutes', 'voice_after_sms_minutes', 'voice_cooldown_days', 'voice_max_per_run']],
     ];
     const byKey = Object.fromEntries(dbm.SITE_SETTINGS.map((x) => [x.key, x]));
@@ -915,7 +1020,9 @@ ${groups
     ([title, keys]) => `<div class="card"><h2>${title}</h2>${
       title === 'Google Sheet ব্যাকআপ'
         ? `<div class="warn" style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span>প্রথমবার? Google Sheet-এ স্ক্রিপ্ট বসানোর ধাপ আর কপি করার কোড সেটআপ গাইডে আছে।</span><a class="btn small" href="/sites/${s.id}/sheet-guide" target="_blank" rel="noopener">সেটআপ গাইড ও স্ক্রিপ্ট খুলুন →</a></div>`
-        : ''
+        : title === 'অন্য CRM-এর জন্য API'
+          ? `<div class="warn" style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span>API Key বানানো, পরীক্ষা করা আর CRM-এর ডেভেলপারের জন্য নির্দেশনা API গাইডে আছে।</span><a class="btn small" href="/sites/${s.id}/api-guide">API গাইড ও Key →</a></div>`
+          : ''
     }<div class="form-grid">${keys.map((k) => settingField(byKey[k], s[k])).join('')}</div></div>`
   )
   .join('')}
@@ -936,6 +1043,10 @@ ${groups
       if (s.type === 'secret') {
         if (!String(v).trim()) continue; // খালি রাখলে আগেরটাই থাকবে
         v = String(v).trim();
+        if (s.key === 'api_key' && v.length < api.MIN_KEY) {
+          errors.push(`API Key কমপক্ষে ${api.MIN_KEY} অক্ষরের হতে হবে — API গাইডের "API Key বানান" বোতাম ব্যবহার করুন`);
+          continue;
+        }
       } else if (s.type === 'bool') v = v === '1' ? 1 : 0;
       else if (s.type === 'int') {
         const n = Math.round(Number(v));
@@ -992,6 +1103,7 @@ if (require.main === module) {
   createApp().listen(port, () => console.log(`প্যানেল চলছে: http://localhost:${port}`));
   engine.start();
   sheet.start();
+  api.start();
   // প্রতিদিনের ডেটাবেস ব্যাকআপ (data/backups/)
   const backup = () => dbm.backupIfDue().then((f) => f && console.log(`ব্যাকআপ: ${f}`)).catch((e) => console.error('ব্যাকআপ ব্যর্থ:', e.message));
   setTimeout(backup, 60 * 1000);

@@ -383,8 +383,14 @@ function ingest(site, rows, { recordOnly = false, endDate = time.now() } = {}) {
       // সেই একই কল "ANSWERED" হয়ে যায় (সময় আর নাম্বারও বদলে)। তখন আমাদের রেকর্ডও হালনাগাদ হয়।
       const old = find.get(site.id, String(r.linkedId));
       if (!old || (String(old.status).toUpperCase() === String(r.status).toUpperCase() && old.called === vals[2] && old.call_date === vals[0])) continue;
-      drop.run(site.id, String(r.linkedId)); // নতুন করে তোলা হয়, যাতে Google Sheet-এও সারিটা হালনাগাদ হয়
-      insert.run(site.id, String(r.linkedId), ...vals, old.created_at);
+      // নতুন করে তোলা হয়, সবার চেয়ে বড় ক্রমিক নম্বর (rowid) দিয়ে — যাতে Google Sheet আর অন্য CRM-এও সারিটা হালনাগাদ হয়ে যায়।
+      // (নম্বরটা মোছার আগে ঠিক করা হয়; না হলে শেষ সারিটা বদলালে আগের নম্বরই ফিরে পেত আর বদলটা কোথাও যেত না)
+      const nextRow = d.prepare('SELECT COALESCE(MAX(rowid), 0) + 1 n FROM calls').get().n;
+      drop.run(site.id, String(r.linkedId));
+      d.prepare(
+        `INSERT INTO calls (rowid, site_id, linked_id, call_date, caller, called, status, answered_duration, total_duration, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(nextRow, site.id, String(r.linkedId), ...vals, old.created_at);
       counts.changed = (counts.changed || 0) + 1;
       if (/missed/i.test(old.status) && /answer/i.test(r.status)) {
         counts.becameAnswered = (counts.becameAnswered || 0) + 1;

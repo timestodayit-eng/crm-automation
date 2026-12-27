@@ -1051,6 +1051,92 @@ async function main() {
   const page = await (await req(xss.headers.get('location').replace('/settings', ''))).text();
   ok(!page.includes('<script>x</script>'), 'নামের ভেতরের কোড নিরাপদভাবে দেখানো হচ্ছে');
 
+  console.log('\n১১. অন্য CRM-এর জন্য API');
+  {
+    const apiMod = require('../src/api');
+    const get = async (path, key) => {
+      const r = await fetch(`${base}/api/v1${path}`, { headers: key ? { authorization: `Bearer ${key}` } : {} });
+      return { status: r.status, body: await r.json() };
+    };
+    ok((await get('/calls')).status === 401 && (await get('/calls', 'x'.repeat(40))).status === 401, 'Key ছাড়া বা ভুল Key-তে API ডেটা দেয় না (401)');
+    const gen = await req(`/sites/${siteId}/api-key`, {});
+    const guide = await (await req(gen.headers.get('location'))).text();
+    const key = db.prepare('SELECT api_key FROM sites WHERE id = ?').get(siteId).api_key;
+    ok(key.length >= 40 && guide.includes(key) && !(await (await req(`/sites/${siteId}/api-guide`)).text()).includes(key), 'প্যানেল থেকে API Key বানানো যায়; Key একবারই দেখায়, পরে আর দেখায় না');
+    ok(!(await (await req(`/sites/${siteId}/settings`)).text()).includes(key), 'সেটিংস পেজে API Key দেখা যায় না');
+    const totalCalls = db.prepare('SELECT COUNT(*) c FROM calls WHERE site_id = ?').get(siteId).c;
+    let after = 0;
+    const seen = new Map();
+    let pages = 0;
+    for (;;) {
+      const r = await get(`/calls?after=${after}&limit=50`, key);
+      if (r.status !== 200) break;
+      r.body.rows.forEach((x) => seen.set(x.id, x));
+      after = r.body.next;
+      pages++;
+      if (!r.body.more) break;
+    }
+    ok(seen.size === totalCalls && pages > 1, `after/next দিয়ে পাতায় পাতায় সব ${totalCalls}টি কল পাওয়া গেছে (${pages} পাতা)`);
+    ok((await get(`/calls?after=${after}`, key)).body.rows.length === 0, 'সব নেওয়ার পরে আবার ডাকলে নতুন কিছু না থাকলে খালি আসে');
+    const one = [...seen.values()].find((x) => x.status === 'missed' && x.officer);
+    const ansRow = [...seen.values()].find((x) => x.status === 'answered' && x.officer);
+    ok(one && /^01\d{9}$/.test(one.caller) && one.officer.name && one.officer.number && one.officer.whatsapp && 'talk_seconds' in one, 'মিসড কলের সারিতে কলার, সময় আর যে অফিসার দেওয়া হয়েছে তাঁর নাম-নাম্বার-WhatsApp আছে');
+    ok(!!ansRow, 'রিসিভড কলের সারিতে যে অফিসার ধরেছেন তাঁর তথ্য আছে');
+    // নতুন কল এলে শুধু সেটাই আসে; মিসড → রিসিভ হলে একই id আবার আসে
+    const live = call('01780000501', 'MISSED CALL', 3);
+    mock.rows.push(live);
+    await engine.runSite(siteId, { force: true });
+    const n1 = await get(`/calls?after=${after}`, key);
+    ok(n1.body.rows.some((x) => x.id === live.linkedId && x.status === 'missed'), 'নতুন কল এলে পরের ডাকে সেটা আসে');
+    after = n1.body.next;
+    Object.assign(live, { status: 'ANSWERED', answeredDuration: 40 });
+    await engine.runSite(siteId, { force: true });
+    const n2 = await get(`/calls?after=${after}`, key);
+    ok(n2.body.rows.some((x) => x.id === live.linkedId && x.status === 'answered' && x.talk_seconds === 40), 'কল পরে রিসিভ হয়ে গেলে একই id হালনাগাদ হয়ে আবার আসে');
+    const smsFeed = await get('/sms?after=0&limit=1000', key);
+    const voiceFeed = await get('/voice?after=0&limit=1000', key);
+    ok(smsFeed.body.rows.length === db.prepare('SELECT COUNT(*) c FROM sms_log WHERE site_id = ?').get(siteId).c && smsFeed.body.rows.some((x) => x.status === 'sent' && x.message && x.officer), 'SMS লগ পাওয়া যায় (অবস্থা, লেখা, অফিসারসহ)');
+    ok(voiceFeed.body.rows.length === db.prepare('SELECT COUNT(*) c FROM voice_log WHERE site_id = ?').get(siteId).c, 'ভয়েস কলের লগ পাওয়া যায়');
+    const prof = await get(`/callers/${one.caller}`, key);
+    ok(prof.status === 200 && prof.body.caller.officer && prof.body.calls.length >= 1 && (await get('/callers/01999999999', key)).status === 404, 'একজন কলারের সব তথ্য এক ডাকে পাওয়া যায়; অচেনা নাম্বারে 404');
+    ok((await get('/officers', key)).body.rows.length === db.prepare('SELECT COUNT(*) c FROM agents WHERE site_id = ?').get(siteId).c, 'অফিসারদের তালিকা পাওয়া যায়');
+    const other = db.prepare("SELECT id FROM sites WHERE id != ? LIMIT 1").get(siteId);
+    ok(!other || !(await get('/calls?after=0&limit=1000', key)).body.rows.some((x) => db.prepare('SELECT 1 FROM calls WHERE linked_id = ? AND site_id = ?').get(x.id, other.id)), 'এক সাইটের Key দিয়ে অন্য সাইটের ডেটা আসে না');
+    // Webhook
+    const hook = { posts: [], fail: false };
+    const hookSrv = await listen((rq, rs) => {
+      let b = '';
+      rq.on('data', (c) => (b += c));
+      rq.on('end', () => {
+        if (hook.fail) return rs.writeHead(500).end('no');
+        hook.posts.push({ auth: rq.headers.authorization, body: JSON.parse(b) });
+        rs.writeHead(200).end('ok');
+      });
+    });
+    db.prepare('UPDATE sites SET push_url = ? WHERE id = ?').run(`http://127.0.0.1:${hookSrv.address().port}/hook`, siteId);
+    hook.fail = true;
+    const bad = await apiMod.pushSite(siteId);
+    ok(bad.error && apiMod.pushPending(siteId) > 0 && db.prepare("SELECT COUNT(*) c FROM events WHERE message LIKE 'CRM-এ ডেটা পাঠানো যায়নি%'").get().c === 1, 'CRM উত্তর না দিলে সারিগুলো জমা থাকে, ইভেন্টে লেখা হয়');
+    await apiMod.pushSite(siteId);
+    ok(db.prepare("SELECT COUNT(*) c FROM events WHERE message LIKE 'CRM-এ ডেটা পাঠানো যায়নি%'").get().c === 1, 'একই ত্রুটি বারবার ইভেন্টে লেখা হয় না');
+    hook.fail = false;
+    const good = await apiMod.pushSite(siteId);
+    const pushedCalls = new Set(hook.posts.filter((x) => x.body.type === 'calls').flatMap((x) => x.body.rows.map((y) => y.id)));
+    ok(good.ok && pushedCalls.size === db.prepare('SELECT COUNT(*) c FROM calls WHERE site_id = ?').get(siteId).c && apiMod.pushPending(siteId) === 0, `CRM ফিরে এলে জমে থাকা সব সারি চলে গেছে (${pushedCalls.size}টি কল)`);
+    ok(hook.posts.every((x) => x.auth === `Bearer ${key}`) && hook.posts.some((x) => x.body.type === 'sms') && hook.posts.some((x) => x.body.type === 'voice'), 'Webhook-এ API Key যায় (CRM যাচাই করতে পারে); কল, SMS, ভয়েস তিন ধরনই যায়');
+    hook.posts.length = 0;
+    await apiMod.pushSite(siteId);
+    ok(hook.posts.length === 0, 'নতুন কিছু না থাকলে CRM-এ কিছু পাঠানো হয় না');
+    mock.rows.push(call('01780000502', 'MISSED CALL', 3));
+    await engine.runSite(siteId, { force: true });
+    await apiMod.pushSite(siteId);
+    ok(hook.posts.some((x) => x.body.type === 'calls' && x.body.rows.length === 1 && x.body.rows[0].caller === '01780000502'), 'নতুন কল এলে শুধু সেটাই CRM-এ যায়');
+    db.prepare('UPDATE sites SET api_enabled = 0 WHERE id = ?').run(siteId);
+    ok((await get('/calls', key)).status === 401, 'API বন্ধ করলে Key আর কাজ করে না');
+    db.prepare("UPDATE sites SET push_url = '' WHERE id = ?").run(siteId);
+    hookSrv.close();
+  }
+
   srv.close();
   mconnexSrv.close();
   smsSrv.close();
