@@ -61,6 +61,27 @@ function createApp() {
 <form method="post" action="/login"><label class="f"><span>ইউজারনেম</span><input type="text" name="user" autofocus></label>
 <label class="f"><span>পাসওয়ার্ড</span><input type="password" name="password"></label><button class="btn">লগইন</button></form></div>`);
   });
+  // অ্যাডমিন পাসওয়ার্ড: প্যানেল থেকে বদলালে তার হ্যাশ ডেটাবেসে থাকে আর সেটাই চলে; না বদলালে .env-এর ADMIN_PASSWORD
+  const same = (x, y) => {
+    const bx = Buffer.from(String(x));
+    const by = Buffer.from(String(y));
+    return bx.length === by.length && crypto.timingSafeEqual(bx, by);
+  };
+  const storedHash = () => (db.prepare("SELECT value FROM app_settings WHERE key = 'admin_password'").get() || {}).value || '';
+  const hasPassword = () => !!(storedHash() || process.env.ADMIN_PASSWORD);
+  const hashPassword = (pw) => {
+    const salt = crypto.randomBytes(16);
+    return `scrypt:${salt.toString('hex')}:${crypto.scryptSync(String(pw), salt, 32).toString('hex')}`;
+  };
+  function checkPassword(pw) {
+    const h = storedHash();
+    if (!h) return !!process.env.ADMIN_PASSWORD && same(pw, process.env.ADMIN_PASSWORD);
+    const [, salt, hash] = h.split(':');
+    const want = Buffer.from(hash || '', 'hex');
+    const got = crypto.scryptSync(String(pw || ''), Buffer.from(salt || '', 'hex'), 32);
+    return want.length === got.length && crypto.timingSafeEqual(want, got);
+  }
+
   app.post('/login', (req, res) => {
     const ip = req.ip;
     const a = attempts.get(ip) || { n: 0, until: 0 };
@@ -69,13 +90,8 @@ function createApp() {
       return res.redirect('/login');
     }
     const okUser = process.env.ADMIN_USER || 'admin';
-    const okPass = process.env.ADMIN_PASSWORD || '';
-    const same = (x, y) => {
-      const bx = Buffer.from(String(x));
-      const by = Buffer.from(String(y));
-      return bx.length === by.length && crypto.timingSafeEqual(bx, by);
-    };
-    if (okPass && same(req.body.user, okUser) && same(req.body.password, okPass)) {
+    const okPass = hasPassword();
+    if (okPass && same(req.body.user, okUser) && checkPassword(req.body.password)) {
       attempts.delete(ip);
       return req.session.regenerate(() => {
         req.session.user = okUser;
@@ -91,6 +107,50 @@ function createApp() {
   app.post('/logout', (req, res) => req.session.destroy(() => res.redirect('/login')));
 
   app.use((req, res, next) => (req.session.user ? next() : res.redirect('/login')));
+
+  // ---------- পাসওয়ার্ড বদলানো ----------
+  app.get('/password', (req, res) => {
+    render(
+      req,
+      res,
+      'পাসওয়ার্ড বদলান',
+      `<div class="card" style="max-width:420px;margin:0 auto"><h1 style="font-size:20px">পাসওয়ার্ড বদলান</h1>
+<form method="post" action="/password">
+<label class="f"><span>এখনকার পাসওয়ার্ড</span><input type="password" name="current" autocomplete="current-password" required></label>
+<label class="f"><span>নতুন পাসওয়ার্ড</span><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="help">কমপক্ষে ৮ অক্ষর</div></label>
+<label class="f"><span>নতুন পাসওয়ার্ড আবার লিখুন</span><input type="password" name="again" autocomplete="new-password" minlength="8" required></label>
+<div class="row"><button class="btn">পাসওয়ার্ড বদলান</button><a class="btn ghost" href="/">ফিরে যান</a></div></form></div>`
+    );
+  });
+  const pwAttempts = new Map();
+  app.post('/password', (req, res) => {
+    const a = pwAttempts.get(req.ip) || { n: 0, until: 0 };
+    const fail = (msg) => {
+      flash(req, 'err', msg);
+      res.redirect('/password');
+    };
+    if (a.until > Date.now()) return fail('অনেকবার ভুল হয়েছে, ১৫ মিনিট পরে চেষ্টা করুন');
+    const { current = '', next = '', again = '' } = req.body;
+    if (!checkPassword(current)) {
+      a.n++;
+      if (a.n >= 5) Object.assign(a, { n: 0, until: Date.now() + 15 * 60 * 1000 });
+      pwAttempts.set(req.ip, a);
+      return fail('এখনকার পাসওয়ার্ড ভুল');
+    }
+    pwAttempts.delete(req.ip);
+    if (String(next).length < 8) return fail('নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে');
+    if (String(next).length > 200) return fail('নতুন পাসওয়ার্ড খুব লম্বা');
+    if (next !== again) return fail('নতুন পাসওয়ার্ড দুই ঘরে এক হয়নি');
+    if (next === current) return fail('নতুন পাসওয়ার্ড আগেরটার মতোই — অন্য একটা দিন');
+    db.prepare("INSERT INTO app_settings (key, value) VALUES ('admin_password', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(hashPassword(next));
+    // অন্য সব জায়গার লগইন বন্ধ — শুধু এই ব্রাউজারটা লগইন থাকে
+    const mine = req.sessionID;
+    req.sessionStore.all((err, all) => {
+      for (const sid of Object.keys(all || {})) if (sid !== mine) req.sessionStore.destroy(sid, () => {});
+      flash(req, 'ok', 'পাসওয়ার্ড বদলানো হয়েছে। অন্য সব জায়গার লগইন বন্ধ করা হয়েছে — এখন থেকে নতুন পাসওয়ার্ড দিয়ে ঢুকতে হবে।');
+      res.redirect('/');
+    });
+  });
 
   // ---------- সাহায্যকারী ----------
   const today = () => time.now().slice(0, 10) + ' 00:00:00';
@@ -1098,7 +1158,7 @@ ${groups
 
 if (require.main === module) {
   dbm.init();
-  if (!process.env.ADMIN_PASSWORD) console.warn('সতর্কতা: .env ফাইলে ADMIN_PASSWORD দেওয়া নেই — প্যানেলে লগইন করা যাবে না');
+  if (!process.env.ADMIN_PASSWORD && !dbm.get().prepare("SELECT 1 FROM app_settings WHERE key = 'admin_password'").get()) console.warn('সতর্কতা: .env ফাইলে ADMIN_PASSWORD দেওয়া নেই — প্যানেলে লগইন করা যাবে না');
   const port = Number(process.env.PORT) || 3100;
   createApp().listen(port, () => console.log(`প্যানেল চলছে: http://localhost:${port}`));
   engine.start();

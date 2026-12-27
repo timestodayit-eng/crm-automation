@@ -203,6 +203,8 @@ function init(dbPath) {
       updated_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_jobs_due ON fetch_jobs(site_id, done, due_at);
+    -- পুরো প্যানেলের সেটিংস (যেমন বদলানো অ্যাডমিন পাসওয়ার্ড — শুধু হ্যাশ, আসল পাসওয়ার্ড নয়)
+    CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       site_id INTEGER,

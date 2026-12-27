@@ -46,7 +46,7 @@ header.top{background:var(--head);color:var(--head-ink);padding:0 16px;position:
 header.top .in{max-width:1180px;margin:0 auto;display:flex;align-items:center;gap:10px;height:56px}
 header.top .brand{font-weight:700;font-size:17px;color:var(--head-ink);margin-right:auto}
 header.top .brand span{color:var(--brand)}
-header.top button{background:transparent;color:var(--head-muted);border:1px solid var(--head-line);padding:5px 12px;border-radius:8px;cursor:pointer;font:inherit;font-size:14px;-webkit-tap-highlight-color:transparent}
+header.top button,header.top .hbtn{background:transparent;color:var(--head-muted);border:1px solid var(--head-line);padding:5px 12px;border-radius:8px;cursor:pointer;font:inherit;font-size:14px;-webkit-tap-highlight-color:transparent}
 main{max-width:1180px;margin:0 auto;padding:24px 16px 60px}
 h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:0 0 12px}
 .sub{color:var(--muted);margin:0 0 20px}
@@ -89,7 +89,7 @@ label.f{display:block;margin-bottom:14px}label.f>span{display:block;font-weight:
 .warn{background:var(--amber-bg);color:var(--amber);border-radius:8px;padding:10px 14px;margin-bottom:16px}
 .sep{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 pre.code{background:var(--code-bg);color:var(--code-ink);padding:14px;border-radius:8px;overflow:auto;overscroll-behavior:contain;max-height:420px;font-size:13px;line-height:1.5}
-@media (hover:hover){a:hover{text-decoration:underline}.tabs a:hover{text-decoration:none;color:var(--ink)}.tabs a.on:hover{color:var(--accent)}.btn:hover{filter:brightness(1.08);text-decoration:none}.btn.ghost:hover{filter:none;background:var(--hover)}header.top button:hover{color:var(--head-ink)}tr:hover td{background:var(--hover)}}
+@media (hover:hover){a:hover{text-decoration:underline}.tabs a:hover{text-decoration:none;color:var(--ink)}.tabs a.on:hover{color:var(--accent)}.btn:hover{filter:brightness(1.08);text-decoration:none}.btn.ghost:hover{filter:none;background:var(--hover)}header.top button:hover,header.top .hbtn:hover{color:var(--head-ink);text-decoration:none}tr:hover td{background:var(--hover)}}
 @media (max-width:600px){main{padding:16px 12px}h1{font-size:20px}th,td{padding:7px 6px}}
 `;
 
@@ -108,7 +108,7 @@ function layout({ title, body, flash, user }) {
 <style>${CSS}</style>${THEME_HEAD}</head><body>
 <header class="top"><div class="in"><a class="brand" href="/">মিসড কল <span>অটো-SMS ও কল</span></a>
 <button type="button" id="theme">☾ রাত</button>
-${user ? `<form method="post" action="/logout"><button>লগআউট</button></form>` : ''}</div></header>
+${user ? `<a class="hbtn" href="/password">পাসওয়ার্ড</a><form method="post" action="/logout"><button>লগআউট</button></form>` : ''}</div></header>
 <main>${fl}${body}</main>${THEME_SCRIPT}</body></html>`;
 }
 

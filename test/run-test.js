@@ -1137,6 +1137,29 @@ async function main() {
     hookSrv.close();
   }
 
+  console.log('\n১২. অ্যাডমিন পাসওয়ার্ড বদলানো');
+  {
+    const loc = async (path, form) => (await req(path, form)).headers.get('location');
+    ok((await (await req('/')).text()).includes('href="/password"'), 'উপরের বারে "পাসওয়ার্ড" লিংক আছে');
+    ok((await loc('/password', { current: 'wrong', next: 'newpass123', again: 'newpass123' })) === '/password', 'এখনকার পাসওয়ার্ড ভুল হলে বদলায় না');
+    ok((await loc('/password', { current: 'testpass', next: 'short', again: 'short' })) === '/password', '৮ অক্ষরের কম নতুন পাসওয়ার্ড নেয় না');
+    ok((await loc('/password', { current: 'testpass', next: 'newpass123', again: 'newpass124' })) === '/password', 'দুই ঘরে আলাদা লিখলে বদলায় না');
+    // আরেকটা ব্রাউজারে লগইন
+    const other = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'user=admin&password=testpass' });
+    const otherCookie = other.headers.get('set-cookie').split(';')[0];
+    const otherGet = () => fetch(base + '/', { redirect: 'manual', headers: { cookie: otherCookie } });
+    ok((await otherGet()).status === 200, '(আরেকটা ব্রাউজারে লগইন করা আছে)');
+    ok((await loc('/password', { current: 'testpass', next: 'newpass123', again: 'newpass123' })) === '/', 'সঠিক তথ্য দিলে পাসওয়ার্ড বদলায়');
+    ok((await req('/')).status === 200, 'যে ব্রাউজার থেকে বদলানো হলো সেটা লগইনই থাকে');
+    ok((await otherGet()).headers.get('location') === '/login', 'অন্য ব্রাউজারের লগইন বন্ধ হয়ে গেছে');
+    const stored = db.prepare("SELECT value FROM app_settings WHERE key = 'admin_password'").get().value;
+    ok(stored.startsWith('scrypt:') && !stored.includes('newpass123'), 'ডেটাবেসে আসল পাসওয়ার্ড নয়, শুধু হ্যাশ রাখা হয়');
+    const tryLogin = async (pw) => (await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `user=admin&password=${pw}` })).headers.get('location');
+    ok((await tryLogin('testpass')) === '/login' && (await tryLogin('newpass123')) === '/', 'পুরনো পাসওয়ার্ডে আর ঢোকা যায় না, নতুনটায় যায়');
+    db.prepare("DELETE FROM app_settings WHERE key = 'admin_password'").run();
+    ok((await tryLogin('testpass')) === '/', 'রিসেট করলে আবার .env-এর পাসওয়ার্ড কাজ করে');
+  }
+
   srv.close();
   mconnexSrv.close();
   smsSrv.close();
