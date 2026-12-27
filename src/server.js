@@ -129,7 +129,7 @@ function createApp() {
     if (j.gaveUp) lines.push(`<span style="color:var(--red)">${j.gaveUp}টি অংশ ৩ দিনেও আনা যায়নি (শেষ ৭ দিনে) — ইভেন্ট ট্যাবে বিস্তারিত</span>`);
     lines.push(`শেষ ২৪ ঘণ্টায় পিছনের চেকে বাদ পড়া/দেরিতে ওঠা <b>${j.found24h}</b>টি কল ধরা পড়েছে`);
     if (delay) lines.push(`কল আমাদের কাছে পৌঁছাতে দেরি (শেষ ২৪ ঘণ্টা, ${delay.n}টি কল): অর্ধেক ${delay.p50} মিনিটের মধ্যে, ৯০% ${delay.p90} মিনিটের মধ্যে, সবচেয়ে দেরি ${delay.max} মিনিট`);
-    return `<div style="margin-top:10px;padding-top:10px;border-top:1px solid #e6e9e4"><b>পিছনের চেক</b> <span class="help">(ফাঁক পূরণ আর দেরিতে ওঠা কল ধরা)</span><div class="help" style="line-height:1.8">${lines.join('<br>')}</div></div>`;
+    return `<div class="sep"><b>পিছনের চেক</b> <span class="help">(ফাঁক পূরণ আর দেরিতে ওঠা কল ধরা)</span><div class="help" style="line-height:1.8">${lines.join('<br>')}</div></div>`;
   }
   function loadSite(req, res, next) {
     const site = db.prepare('SELECT * FROM sites WHERE id = ?').get(Number(req.params.id));
@@ -410,7 +410,7 @@ ${callers ? `<div class="card"><h2>Caller ID (কোন নাম্বার �
 </ol>
 <p class="help">আগের সব ডেটা প্রথম কয়েক বারে ধাপে ধাপে যাবে (প্রতিবার সর্বোচ্চ ৫,০০০ সারি)। একই সারি দুবার ওঠে না — বদলালে Sheet-এ সেই সারিটাই হালনাগাদ হয়। কয়েকটা সাইট একই Sheet-এ দিলে "সাইট" কলাম দিয়ে আলাদা করা যায়।</p>
 <div class="row" style="justify-content:space-between;margin:14px 0 6px"><b>স্ক্রিপ্টের কোড</b><button class="btn small" type="button" onclick="navigator.clipboard.writeText(document.getElementById('gs').innerText).then(()=>{this.textContent='কপি হয়েছে ✓'})">কোড কপি করুন</button></div>
-<pre id="gs" style="background:#1d2421;color:#e8ece9;padding:14px;border-radius:8px;overflow:auto;max-height:420px;font-size:13px;line-height:1.5">${esc(code)}</pre></div>
+<pre id="gs" class="code">${esc(code)}</pre></div>
 <div class="card"><h2>শুরু থেকে আবার পাঠানো</h2><p class="help">নতুন Sheet দিলে বা Sheet-এর ট্যাব মুছে ফেললে এটা চাপুন — সব ডেটা আবার প্রথম থেকে যাবে।</p>
 <form method="post" action="/sites/${s.id}/sheet-resync" onsubmit="return confirm('সব ডেটা শুরু থেকে আবার Sheet-এ পাঠাবেন?')"><button class="btn ghost">শুরু থেকে আবার পাঠান</button></form></div>`
     );
@@ -468,7 +468,7 @@ ${callers ? `<div class="card"><h2>Caller ID (কোন নাম্বার �
       'মিসড কল',
       `${siteTabs(s, '/calls')}
 <div class="card"><form class="row" method="get"><input type="hidden" name="view" value="${view}">
-<input type="date" name="date" value="${date}" style="max-width:180px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px">
+<input type="date" name="date" value="${date}" style="max-width:180px">
 <input type="search" name="q" value="${esc(q)}" placeholder="নাম্বার দিয়ে খুঁজুন" style="max-width:220px"><button class="btn ghost">দেখুন</button></form>
 <div class="row" style="margin-top:12px">${tab('missed', 'মিসড কল')}${tab('answered', 'রিসিভ হওয়া')}${tab('all', 'সব কল')}
 <a class="btn small ghost" href="/sites/${s.id}/calls.csv?from=${date}&to=${date}&view=${view}">এই দিনের CSV ডাউনলোড</a></div></div>
@@ -517,8 +517,8 @@ ${archiveCard(s, date)}`
 <p class="help">সিস্টেম চালুর আগের দিনগুলোর কলও mConnex থেকে এনে এখানে জমা রাখা যায়। এগুলো শুধু রেকর্ড হয় — কখনো SMS বা ভয়েস কল যায় না। ${esc(lastDay)}-এর পরের কল বট নিয়মিত নিজেই টানছে। একবারে সর্বোচ্চ ১২০ দিন। mConnex ধীর বলে প্রতিদিনের কল আনতে কয়েক ঘণ্টা লাগতে পারে — অল্প দিন দিয়ে শুরু করুন।</p>
 ${jobBox}
 ${job && job.running ? '' : `<form method="post" action="/sites/${s.id}/backfill" class="row">
-<label class="row" style="gap:6px">থেকে <input type="date" name="from" required max="${esc(lastDay)}" style="max-width:170px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px"></label>
-<label class="row" style="gap:6px">পর্যন্ত <input type="date" name="to" required value="${esc(lastDay)}" max="${esc(lastDay)}" style="max-width:170px;font:inherit;border:1px solid #cdd2cc;border-radius:7px;padding:6px 10px"></label>
+<label class="row" style="gap:6px">থেকে <input type="date" name="from" required max="${esc(lastDay)}" style="max-width:170px"></label>
+<label class="row" style="gap:6px">পর্যন্ত <input type="date" name="to" required value="${esc(lastDay)}" max="${esc(lastDay)}" style="max-width:170px"></label>
 <button class="btn">পুরনো কল আনুন</button></form>`}
 ${
   days.length
