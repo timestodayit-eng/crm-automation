@@ -29,7 +29,7 @@ const CSS = `
 --green:#1d7a46;--green-bg:#e4f4ea;--red:#b3261e;--red-bg:#fbe7e5;--amber:#8a5a00;--amber-bg:#fdf1d8;--blue:#1f5fa8;--blue-bg:#e5effa;--gray:#5b625e;--gray-bg:#eef0ed}
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hind Siliguri",system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.55}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+a{color:var(--accent);text-decoration:none;-webkit-tap-highlight-color:transparent}
 header.top{background:var(--ink);color:#fff;padding:0 16px}
 header.top .in{max-width:1180px;margin:0 auto;display:flex;align-items:center;gap:16px;height:56px}
 header.top .brand{font-weight:700;font-size:17px;color:#fff}
@@ -39,24 +39,24 @@ header.top button{background:transparent;color:#cfd6d2;border:1px solid #3c4642;
 main{max-width:1180px;margin:0 auto;padding:24px 16px 60px}
 h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:0 0 12px}
 .sub{color:var(--muted);margin:0 0 20px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:18px}
+.card{background:var(--card);border:1px solid transparent;box-shadow:0 0 0 1px rgb(0 0 0/.06),0 1px 2px -1px rgb(0 0 0/.06),0 2px 4px rgb(0 0 0/.04);border-radius:12px;padding:18px;margin-bottom:18px}
 .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(170px,1fr))}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.stat{background:var(--card);border:1px solid transparent;box-shadow:0 0 0 1px rgb(0 0 0/.06),0 1px 2px -1px rgb(0 0 0/.06),0 2px 4px rgb(0 0 0/.04);border-radius:12px;padding:14px}
 .stat b{display:block;font-size:26px;line-height:1.2}.stat small{color:var(--muted)}
 .sites{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
 .site-card h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 20px}
 .tabs a{padding:9px 14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
-.tabs a.on{color:var(--ink);border-color:var(--accent);font-weight:600}.tabs a:hover{text-decoration:none;color:var(--ink)}
+.tabs a.on{color:var(--ink);border-color:var(--accent);font-weight:600}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:600;color:var(--muted);font-size:13px;background:#fafbf9}
-.scroll{overflow-x:auto}
+.scroll{overflow-x:auto;overscroll-behavior-x:contain}
 .pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap}
 .green{color:var(--green);background:var(--green-bg)}.red{color:var(--red);background:var(--red-bg)}.amber{color:var(--amber);background:var(--amber-bg)}
 .blue{color:var(--blue);background:var(--blue-bg)}.gray{color:var(--gray);background:var(--gray-bg)}
-.btn{display:inline-block;background:var(--accent);color:var(--accent-ink);border:0;border-radius:7px;padding:8px 16px;font:inherit;font-weight:600;cursor:pointer;font-size:14px}
-.btn:hover{filter:brightness(1.08);text-decoration:none}
+.btn{display:inline-block;background:var(--accent);color:var(--accent-ink);border:0;border-radius:7px;padding:8px 16px;font:inherit;font-weight:600;cursor:pointer;font-size:14px;-webkit-tap-highlight-color:transparent}
+.btn:active{filter:brightness(.94)}
 .btn.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line)}
 .btn.danger{background:var(--red)}.btn.small{padding:4px 10px;font-size:13px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
@@ -73,6 +73,7 @@ label.f{display:block;margin-bottom:14px}label.f>span{display:block;font-weight:
 .muted{color:var(--muted)}.nowrap{white-space:nowrap}
 .login{max-width:360px;margin:80px auto}
 .warn{background:var(--amber-bg);color:var(--amber);border-radius:8px;padding:10px 14px;margin-bottom:16px}
+@media (hover:hover){a:hover{text-decoration:underline}.tabs a:hover{text-decoration:none;color:var(--ink)}.btn:hover{filter:brightness(1.08);text-decoration:none}.btn.ghost:hover{filter:none;background:#f6f7f5}header.top button:hover{color:#fff;border-color:#5a6661}tr:hover td{background:#fafbf9}}
 @media (max-width:600px){main{padding:16px 12px}h1{font-size:20px}th,td{padding:7px 6px}}
 `;
 
